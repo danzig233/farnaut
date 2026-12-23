@@ -24,18 +24,23 @@ Skip setup when `farnaut info` already works. For a new installation use the [la
 
 Keep the same task ID throughout. Without a host-provided ID, the default handles one task at a time. For concurrent work use a distinct `--session` on each task command, for example `farnaut task start --session report42` and `farnaut task done --session report42`. Observation and PowerShell session options do not select a tray task.
 
-## Choose the smallest useful operation
+## Operating loop
 
-- Decide what will prove success before acting. Combine existing commands when one view is incomplete. A missing control or empty result tells you only what that view exposed.
-- Use PowerShell for command-line work and file commands for transfers. No desktop observation is needed.
-- For a GUI task, use the latest `ctx` hint if present. It gives the app, foreground `hwnd` and an approximate focus category. It cannot confirm a specific field, a saved change or task completion. An omitted hint may mean no change. Avoid polling `context` on every step.
+1. **Define success.** Identify the target, its current state and the observable change that would prove the task is done. If already satisfied, skip the action.
+2. **Choose the cheapest reliable evidence.** Query an app or system state directly with `farnaut shell` when possible. Use named controls for structured UI, a small crop or OCR for rendered content, and video only when timing matters.
+3. **Bind the target.** Confirm the window, document or object and the intended operation. Recheck focus before keyboard or coordinate input. A change of foreground alone does not invalidate a window-bound reference.
+4. **Act once.** Use the smallest action that advances the task. Batch only predictable steps. Split at a dialog, a change of target or any decision that depends on the result.
+5. **Verify and continue.** Check the expected change at its source. A sent action, closed dialog, stable screen or full progress bar alone cannot prove completion. If the outcome is uncertain, check state before retrying. Resume from the last confirmed step.
+
+### Use context selectively
+
+- The latest `ctx` gives the app, foreground `hwnd` and approximate focus. A missing hint may mean no change. Avoid polling `context` on every step.
 - `local=mouse`, `local=keys` and `local=both` report device activity in the last five seconds. These are advisory. Continue work, checking the destination before sensitive actions. Only `paused` indicates an explicit pause. Never infer typed text from these hints.
-- Prefer named controls for GUI work. Use a cropped screenshot for visual details, a canvas or missing controls. Record a clip only for changes over time. Keep private material out of the region.
 - Run `farnaut info` when you need monitor bounds, the active window, cursor coordinates or permissions. Desktop input requires a signed-in, unlocked Windows session. UAC prompts need local confirmation.
 
 ## Work with controls
 
-Use `farnaut windows` to identify the exact window. For a restored window, prefer `farnaut observe --hwnd 0x00120304 --find 'File name'` or `farnaut observe --hwnd 0x00120304 --web --find 'Attach binaries'`. Substitute the returned handle. Check the title, handle and `windowBound: true`. Use the returned `type` or `click` reference directly, then observe the same handle again to verify. These references stay with that window when focus changes. The application can still bring itself or a dialog forward.
+Use `farnaut windows` to identify the exact window. For a restored window, prefer `farnaut observe --hwnd 0x00120304 --find 'File name'` or `farnaut observe --hwnd 0x00120304 --web --find 'Search'`. Substitute the returned handle. Check the title, handle and `windowBound: true`. Use the returned `type` or `click` reference directly, then observe the same handle again to verify. These references stay with that window when focus changes. The application can still bring itself or a dialog forward.
 
 - Only text observations support window binding. A minimized, closed or stale window requires a fresh window check. A missing route on old hosts requires an upgrade. Never silently switch to reading the foreground.
 - On input commands, `--hwnd` is an additional **foreground guard**. Omit it when using a bound reference in the background. Do not combine bound references with `--out` or `--verify`. Screenshots and keyboard shortcuts apply to the desktop or current focus.
@@ -53,13 +58,12 @@ After a window switch, layout change or stale reference, observe again. Never in
 
 ## When a control or status is missing
 
-Choose the shortest path that answers the question. Skip steps that add no evidence.
+Use the symptom to choose one next step. Change methods when a probe adds no evidence.
 
-- **Check the result directly.** If the app exposes a status command or API, query it through `farnaut shell`. For a file, check the expected path and size. For a remote upload, check the destination's completed entries. Local files alone cannot prove delivery.
-- **Bring an offscreen control into view.** For a background window, use PowerShell UI Automation scoped to the verified window and document. If a unique matching element supports `ScrollItemPattern`, call `ScrollIntoView()`. For a visible foreground pane, inspect a small screenshot and scroll inside that pane, e.g. `farnaut scroll -2 118 73 --from ab12cd34ef56 --hwnd 0x00120304`. Substitute the actual frame, point and window. Re-observe the same window with `--full` after scrolling. If the content did not move, check the pane or switch methods.
-- **Read visual state.** Crop the relevant area for a screenshot or OCR. If the model cannot see images, use OCR for labels or a shell query for state. Check again after a short delay only while progress is plausible. Set a time limit. If the result remains uncertain, report what is unverified and avoid repeating the action.
-
-For example, distinguish release assets from attachments to a description. Find the new dialog with `farnaut windows`, confirm its owner and observe its own handle. Submit the full paths once, then check the original page. “Files selected” and a full progress bar can both precede completion. Match the uploaded names and sizes before publishing. If observation shows only field labels, compare the expected non-sensitive values through PowerShell and return only the match result.
+- **Missing or ambiguous match.** Check the window and search scope. Narrow by role, group and label. If `more` is true or a delta lacks its baseline, repeat a focused search with `--full`. For an unexpected dialog, keep the original handle, confirm the dialog's owner and inspect its own handle. Return to the original target to verify the effect.
+- **Target outside the viewport.** For a verified background window, use PowerShell UI Automation and `ScrollItemPattern.ScrollIntoView()` on a unique match. For a visible foreground pane, locate a point inside it in a fresh crop. Scroll a small amount, e.g. `farnaut scroll -2 118 73 --from ab12cd34ef56 --hwnd 0x00120304` with the actual frame, point and handle. Check whether a landmark moved and refresh references. If unchanged, check the scroll container before trying another method.
+- **A label without a value.** Query the underlying state or compare the expected non-sensitive value through PowerShell. Return the match result instead of dumping fields. If only pixels expose the state, inspect the relevant crop or run OCR.
+- **An operation is still pending.** Wait for the expected condition with a finite deadline. Sample only the relevant state or region. On timeout, check for completion, partial effects or an explicit error. If uncertainty remains, report the missing evidence and avoid repeating a potentially completed action.
 
 ## Reuse observations
 
@@ -116,7 +120,7 @@ farnaut shell --session report42 'Write-Output $here'
 farnaut shell --session report42 'exit'
 ```
 
-Sessions require **Enable interactive terminal** in the Windows tray settings, accept no piped input, and expire after ten idle minutes. Recheck state after interruption. For a single call use `farnaut shell 'Get-Date'`. Read plain output, stderr and exit code. A timeout warning and exit 124 mean the command may have partially completed. Check remote state before repeating a push, publish or upload. Set `--timeout 120` on shell commands for longer builds. A truncation warning means the output is incomplete. Filter at the source or write the full output to a file. A bare `farnaut shell` opens an interactive terminal for a human on a TTY.
+Sessions require **Enable interactive terminal** in the Windows tray settings, accept no piped input, and expire after ten idle minutes. Recheck state after interruption. For a single call use `farnaut shell 'Get-Date'`. Read plain output, stderr and exit code. A timeout warning and exit 124 mean the command may have partially completed. Check the resulting state before repeating any command with side effects. Set `--timeout 120` on shell commands for longer builds. A truncation warning means the output is incomplete. Filter at the source or write the full output to a file. A bare `farnaut shell` opens an interactive terminal for a human on a TTY.
 
 Use `farnaut ls`, `farnaut put local.txt reports/note.txt` and `farnaut get reports/note.txt copy.txt` with paths relative to a configured Windows root. Use `--root 1` for the second root. Review the destination before overwriting or deleting.
 
