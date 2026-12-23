@@ -26,6 +26,7 @@ Keep the same task ID throughout. Without a host-provided ID, the default handle
 
 ## Choose the smallest useful operation
 
+- Decide what will prove success before acting. Combine existing commands when one view is incomplete. A missing control or empty result tells you only what that view exposed.
 - Use PowerShell for command-line work and file commands for transfers. No desktop observation is needed.
 - For a GUI task, use the latest `ctx` hint if present. It gives the app, foreground `hwnd` and an approximate focus category. It cannot confirm a specific field, a saved change or task completion. An omitted hint may mean no change. Avoid polling `context` on every step.
 - `local=mouse`, `local=keys` and `local=both` report device activity in the last five seconds. These are advisory. Continue work, checking the destination before sensitive actions. Only `paused` indicates an explicit pause. Never infer typed text from these hints.
@@ -38,7 +39,6 @@ Use `farnaut windows` to identify the exact window. For a restored window, prefe
 
 - Only text observations support window binding. A minimized, closed or stale window requires a fresh window check. A missing route on old hosts requires an upgrade. Never silently switch to reading the foreground.
 - On input commands, `--hwnd` is an additional **foreground guard**. Omit it when using a bound reference in the background. Do not combine bound references with `--out` or `--verify`. Screenshots and keyboard shortcuts apply to the desktop or current focus.
-- File uploads often expose two controls, one for description attachments and another for release assets. Verify the correct label, then look for the new file dialog using `farnaut windows`. Inspect that dialog separately, set the full path, confirm once, and check the uploaded names and completion status in the original window. An offscreen button may require scrolling.
 
 For foreground work, follow these steps.
 
@@ -49,9 +49,17 @@ For foreground work, follow these steps.
 
 When a unique result label should appear, combine action and check in one request with `farnaut click @722 --verify 'Export complete'`. The check matches an enabled foreground control by name substring for up to five seconds. Choose a label that was absent before the action. To wait for disappearance, use `farnaut wait --control 'Exporting' --gone` in the same foreground window or `farnaut wait 0x00120304 --gone` for a specific window. Confirm the resulting file or application state separately when necessary.
 
-After a window switch, layout change or stale reference, observe again. For ambiguous matches, inspect a region or ask for clarification before acting. Never infer a missing control's location from another window.
+After a window switch, layout change or stale reference, observe again. Never infer a missing control's location from another window.
 
-For a standard window use references first, then window-local messages if appropriate. For a custom-drawn surface, a game canvas or an empty observation with `next=screenshot`, inspect a fresh screenshot of the authorized area. Use its frame for a coordinate action, then capture the same area again and verify the specific effect. An unchanged image after a click may mean the app ignores window messages. Do not repeat the click blindly or take over the user's mouse. Use OCR or an authorized application-specific command when useful. There is no extra on-screen agent cursor.
+## When a control or status is missing
+
+Choose the shortest path that answers the question. Skip steps that add no evidence.
+
+- **Check the result directly.** If the app exposes a status command or API, query it through `farnaut shell`. For a file, check the expected path and size. For a remote upload, check the destination's completed entries. Local files alone cannot prove delivery.
+- **Bring an offscreen control into view.** For a background window, use PowerShell UI Automation scoped to the verified window and document. If a unique matching element supports `ScrollItemPattern`, call `ScrollIntoView()`. For a visible foreground pane, inspect a small screenshot and scroll inside that pane, e.g. `farnaut scroll -2 118 73 --from ab12cd34ef56 --hwnd 0x00120304`. Substitute the actual frame, point and window. Re-observe the same window with `--full` after scrolling. If the content did not move, check the pane or switch methods.
+- **Read visual state.** Crop the relevant area for a screenshot or OCR. If the model cannot see images, use OCR for labels or a shell query for state. Check again after a short delay only while progress is plausible. Set a time limit. If the result remains uncertain, report what is unverified and avoid repeating the action.
+
+For example, distinguish release assets from attachments to a description. Find the new dialog with `farnaut windows`, confirm its owner and observe its own handle. Submit the full paths once, then check the original page. “Files selected” and a full progress bar can both precede completion. Match the uploaded names and sizes before publishing. If observation shows only field labels, compare the expected non-sensitive values through PowerShell and return only the match result.
 
 ## Reuse observations
 
@@ -61,6 +69,7 @@ Use `enabled`, `focused`, `selected`, `checked` and `expansion` when provided. M
 
 ## Choose a visual fallback
 
+- For a custom-drawn surface or `next=screenshot`, capture only the authorized area. Use a fresh frame for a coordinate action and inspect the same area afterward. If the app ignores window messages, try an authorized app command. Never take over the user's mouse.
 - For spatial relationships only, use `farnaut observe --layout`. Read the local layout PNG alongside its controls. It may omit crowded labels. Act by reference only. Layout coordinates cannot be clicked.
 - For real pixels, `farnaut observe --visual` selects a detail automatically. Use `farnaut observe --visual @722` to inspect a specific current control. Use `farnaut observe --visual --region 100 200 640 360` to keep both images inside an authorized area. A small area can yield just the native detail.
 - With a session, a visual delta may have an empty `images` array or a single changed crop. Each real image has its own origin and `frame`. Use only that image's saved pixels with its frame. If the prior view is unavailable, request `farnaut observe --visual --full`. Use a fresh image after the scene changes.
