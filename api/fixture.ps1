@@ -1,7 +1,14 @@
 # Local, disposable test window for the opt-in desktop tests.
-param([string]$Title, [string]$ScreenName, [switch]$Advanced)
+param([string]$Title, [string]$ScreenName, [switch]$Advanced, [switch]$Background)
 Add-Type -AssemblyName System.Windows.Forms
-$form = New-Object Windows.Forms.Form
+if ($Background) {
+    Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+public class BackgroundForm : System.Windows.Forms.Form {
+    protected override bool ShowWithoutActivation { get { return true; } }
+}
+'@
+    $form = New-Object BackgroundForm
+} else { $form = New-Object Windows.Forms.Form }
 $form.Text = $Title
 $form.ClientSize = New-Object Drawing.Size(420, 195)
 $form.StartPosition = 'Manual'
@@ -9,7 +16,7 @@ $display = [Windows.Forms.Screen]::AllScreens | Where-Object { $_.DeviceName -eq
 if (!$display) { throw 'Monitor unavailable' }
 $form.Left = $display.Bounds.X + 50
 $form.Top = $display.Bounds.Y + 50
-$form.TopMost = $true
+$form.TopMost = !$Background
 function Add-TestControl($kind, $name, $y) {
     $item = New-Object "Windows.Forms.$kind"
     $item.AccessibleName = $name
@@ -75,6 +82,10 @@ $save.add_Click({
     }
 })
 $close.add_Click({ $form.Close() })
-$form.add_Shown({ $form.Activate(); $field.Focus() })
-[void]$form.ShowDialog()
+if ($Background) {
+    [Windows.Forms.Application]::Run($form)
+} else {
+    $form.add_Shown({ $form.Activate(); $field.Focus() })
+    [void]$form.ShowDialog()
+}
 $form.Dispose()

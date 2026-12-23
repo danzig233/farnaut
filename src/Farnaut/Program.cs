@@ -14,6 +14,25 @@ internal static class Program
     internal static bool Elevated { get; } = new WindowsPrincipal(WindowsIdentity.GetCurrent())
         .IsInRole(WindowsBuiltInRole.Administrator);
 
+    // A launch from pwsh can put its bundled modules ahead of the Windows PowerShell
+    // 5.1 modules. Keep custom paths. Each pwsh child adds its own built-ins at startup.
+    private static void RemoveInheritedPwshModules()
+    {
+        var inherited = Environment.GetEnvironmentVariable("PSModulePath");
+        if (string.IsNullOrEmpty(inherited)) return;
+        static bool IsPwshBundle(string entry)
+        {
+            var path = Path.TrimEndingDirectorySeparator(entry.Trim());
+            return Path.IsPathFullyQualified(path) && path[1] == ':'
+                && Path.GetFileName(path).Equals("Modules", StringComparison.OrdinalIgnoreCase)
+                && File.Exists(Path.Combine(path, "..", "pwsh.exe"));
+        }
+        var filtered = string.Join(Path.PathSeparator,
+            inherited.Split(Path.PathSeparator).Where(path => !IsPwshBundle(path)));
+        if (filtered != inherited)
+            Environment.SetEnvironmentVariable("PSModulePath", filtered);
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -35,6 +54,7 @@ internal static class Program
                 return 0;
             }
 
+            RemoveInheritedPwshModules();
             var ip = IPAddress.Parse(config.ListenIp);
             var control = new DesktopControl();
             using var cert = FarnautConfig.GetCertificate(ip, path, args.Contains("--tls"));

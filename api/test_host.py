@@ -42,6 +42,15 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         env = {key: value for key, value in os.environ.items() if not key.startswith(("FARNAUT_", "CLAWDOS_"))}
         env.update(FARNAUT_CONFIG=str(cls.config), FARNAUT_PORT=str(port), DOTNET_ROOT=str(cls.home),
                    DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(cls.home / "runtime"))
+        # Simulate a tray launch from PowerShell 7, including a separate user module path.
+        cls.pwsh_modules = cls.home / "PowerShell7" / "Modules"
+        cls.custom_modules = cls.home / "Custom" / "Modules"
+        cls.pwsh_modules.mkdir(parents=True)
+        cls.custom_modules.mkdir(parents=True)
+        (cls.pwsh_modules.parent / "pwsh.exe").touch()
+        native = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "Modules"
+        env["PSMODULEPATH"] = os.pathsep.join([str(cls.pwsh_modules), str(cls.custom_modules),
+                                               os.getenv("PSModulePath") or str(native)])
         cls.ca = cls.home / "farnaut-127.0.0.1.pem"
         host = subprocess.Popen([exe, "--console", "--terminal", "--tls"], cwd=cls.home, env=env)
         cls.addClassCleanup(host.wait, 10)
@@ -255,12 +264,71 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         with self.client.get(url, timeout=5, stream=True) as again:
             self.assertEqual(again.status_code, 200)
 
+    def test_window_scope_validation(self):
+        for data in ({}, {"hwnd": "bad"}, {"hwnd": "0x00000000"}, {"hwnd": "0x00000000", "mode": "visual"}):
+            self.assertEqual(self.post("agent/observe/window", **data).status_code, 400)
+
+    @unittest.skipUnless(os.getenv("FARNAUT_TEST_BACKGROUND") == "1", "opens an inactive test form")
+    def test_window_bound_references(self):
+        title = uuid.uuid4().hex
+        primary = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.Screen]::PrimaryScreen.DeviceName"],
+            text=True, timeout=10).strip()
+        fixture = subprocess.Popen(["powershell.exe", "-NoProfile", "-STA", "-File",
+            str(Path(__file__).with_name("fixture.ps1")), title, primary, "-Background"],
+            creationflags=subprocess.CREATE_NO_WINDOW)
+        self.addCleanup(fixture.wait, 10)
+        self.addCleanup(fixture.terminate)
+        def windows():
+            return self.client.get(self.base + "window/list", timeout=5).json()["windows"]
+        for _ in range(100):
+            target = next((w for w in windows() if w["title"] == title), None)
+            if target:
+                break
+            time.sleep(.1)
+        self.assertIsNotNone(target)
+        self.assertFalse(target["isActive"])
+        def observe():
+            view = self.post("agent/observe/window", hwnd=target["hwnd"]).json()
+            self.assertTrue(view["windowBound"])
+            self.assertEqual(view["title"], title)
+            return {row["name"]: row for row in view["controls"]}
+        controls = observe()
+        self.assertNotIn("IgnorePassword", controls)
+        field = dict(type="type", target=controls["DemoField"]["type"], text="demo value")
+        self.assertFalse(self.post("input/agent", actions=[field], expectedHwnd=target["hwnd"]).json()["ok"])
+        self.assertTrue(self.post("input/agent", actions=[field]).json()["ok"])
+        self.assertFalse(next(w for w in windows() if w["title"] == title)["isActive"], "after field")
+        save = dict(type="click", target=observe()["DemoSave"]["click"])
+        self.assertEqual(self.post("input/agent", actions=[save], verify="DemoSaved").status_code, 400)
+        self.assertTrue(self.post("input/agent", actions=[save]).json()["ok"])
+        for _ in range(12):
+            if "DemoSaved" in observe():
+                break
+            time.sleep(.1)
+        self.assertIn("DemoSaved", observe())
+        self.assertFalse(next(w for w in windows() if w["title"] == title)["isActive"])
+        self.assertFalse(self.post("input/agent", actions=[save]).json()["ok"])
+        fixture.terminate()
+        fixture.wait(5)
+        self.assertFalse(self.post("input/agent", actions=[field]).json()["ok"])
+
     def test_exec(self):
         data = self.post("shell/exec", command="echo", args=["你好"]).json()
         self.assertEqual(data["stdout"].strip(), "你好")
         data = self.post("shell/exec", command="cmd", args=["/d", "/c", "exit 17"]).json()
         self.assertEqual(data["exitCode"], 17)
         self.assertFalse(data["ok"])
+
+    def test_windows_powershell_modules(self):
+        script = "(Get-Command Get-FileHash -ErrorAction Stop).Name; $env:PSModulePath"
+        for data in (self.post("shell/exec", command="powershell", args=["-NoProfile", "-Command", script]).json(),
+                     self.post("shell/session", session="modules", script=script).json()):
+            self.assertTrue(data["ok"], data)
+            self.assertIn("Get-FileHash", data["stdout"])
+            self.assertNotIn(str(self.pwsh_modules), data["stdout"])
+            self.assertIn(str(self.custom_modules), data["stdout"])
+        self.post("shell/session", session="modules", script="exit")
 
     def test_persistent_shell(self):
         def run(script, name="test", timeout=6000):

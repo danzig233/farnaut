@@ -31,6 +31,8 @@ def baseline(cache, folder):
 
 def observe(client, opts, config, write_private):
     mode = "layout" if opts.layout else "visual" if opts.visual is not None else "ocr" if opts.ocr else "text"
+    if opts.hwnd is not None and (mode != "text" or not re.fullmatch(r"0[xX][0-9a-fA-F]{8,16}", opts.hwnd)):
+        raise ValueError("Use --hwnd with a handle from farnaut windows for text or --web observation.")
     if opts.ocr and not opts.region:
         raise ValueError("For local OCR choose --region X Y W H.")
     if (opts.region or opts.monitor is not None) and mode not in ("visual", "ocr"):
@@ -47,7 +49,7 @@ def observe(client, opts, config, write_private):
         if not opts.session.strip():
             raise ValueError("Choose a nonempty session name.")
         client.session = opts.session
-    if mode == "text" and not opts.web and not client.session and not opts.full:
+    if mode == "text" and not opts.web and not client.session and not opts.full and opts.hwnd is None:
         return client.request("agent/observe", params={"limit": opts.limit, "find": opts.find}, timeout=6)
 
     data = dict(mode=mode, find=opts.find, limit=opts.limit, web=opts.web, target=opts.visual or None,
@@ -70,7 +72,13 @@ def observe(client, opts, config, write_private):
             old = baseline(cache, folder)
             data["since"] = old.get("id")
 
-    result = client.request("agent/observe", data, timeout=12)
+    if opts.hwnd is not None:
+        data["hwnd"] = opts.hwnd
+        result = client.request("agent/observe/window", data, timeout=12)
+        if not result.get("windowBound") or result.get("hwnd", "").lower() != opts.hwnd.lower():
+            raise ValueError("Window identity not confirmed. Check farnaut windows before retrying.")
+    else:
+        result = client.request("agent/observe", data, timeout=12)
     files = old.get("files", {}) if result.get("delta") else {}
     for image in result.get("images", []):
         raw = base64.b64decode(image.pop("data"), validate=True)

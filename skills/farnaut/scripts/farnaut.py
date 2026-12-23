@@ -65,6 +65,7 @@ def parser_for(batch=False):
         p = command("context", "Compact desktop state for agent hosts before each model turn")
         p.add_argument("--session", help="emit only on change within this conversation ID")
         p = command("observe", "Inspect foreground UI controls and obtain short-lived @references")
+        p.add_argument("--hwnd", help="bind text observation and its @references to a restored window without focusing it")
         p.add_argument("--find", help="case-insensitive control name substring")
         p.add_argument("--limit", type=int, default=16, help="number of controls to return (1..40)")
         p.add_argument("--session", help="track changes in this task, defaults to FARNAUT_SESSION")
@@ -429,10 +430,13 @@ class Client:
                                   "timeoutMs": opts.timeout * 1000}, timeout=opts.timeout + 5)
         else:
             result = self.request("shell/exec", payload, timeout=opts.timeout + 5)
-        sys.stdout.write(result["stdout"])
-        sys.stderr.write(result["stderr"])
+        # PowerShell returns CRLF. Let the local text streams handle newlines once.
+        sys.stdout.write(result["stdout"].replace("\r\n", "\n"))
+        sys.stderr.write(result["stderr"].replace("\r\n", "\n"))
+        if result.get("truncated"):
+            print("Windows output truncated. Narrow the query or save the result to a file.", file=sys.stderr)
         if result["timedOut"]:
-            print("Windows command timed out.", file=sys.stderr)
+            print("Windows command timed out. Check its effects before retrying.", file=sys.stderr)
             return 124
         code = result["exitCode"]
         return code if 0 <= code <= 255 else 1
@@ -445,7 +449,7 @@ class Client:
             from farnaut_observe import observe
             result = observe(self, opts, CONFIG, write_private)
             # Keep the text path cheap and private. Let the agent choose the capture area.
-            if result.get("controls") == [] and not opts.find and not opts.layout:
+            if result.get("controls") == [] and not opts.find and not opts.layout and opts.hwnd is None:
                 result["next"] = "observe" if opts.web else "screenshot"
             return result
         if action == "stats":

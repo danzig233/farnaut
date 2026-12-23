@@ -47,6 +47,9 @@ public static class InputEndpoints
             int delay = req.CaptureAfterMs ?? 0;
             for (; validating < req.Actions.Length; validating++)
             {
+                if ((req.Verify != null || req.CaptureAfterMs != null) &&
+                    input.Ui.BoundHandle(req.Actions[validating]?.Target) != null)
+                    return Fail("Use observe --hwnd again to check a window-bound action. Omit --out and --verify.", 400, at: validating);
                 delay += input.Validate(req.Actions[validating]);
                 if (delay > 20000) throw new ArgumentException("Keep total action delays within 20 seconds.");
             }

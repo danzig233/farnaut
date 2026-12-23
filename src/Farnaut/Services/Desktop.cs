@@ -5,9 +5,11 @@ namespace Farnaut.Services;
 
 internal sealed record WindowStamp(nint Handle, uint Pid, Rectangle Bounds, string Layout)
 {
-    public static WindowStamp Read()
+    public static WindowStamp Read(nint? pinned = null)
     {
-        var hwnd = User32.GetForegroundWindow();
+        var hwnd = pinned ?? User32.GetForegroundWindow();
+        if (pinned != null && (!User32.IsWindowVisible(hwnd) || User32.IsIconic(hwnd)))
+            throw new InvalidOperationException("Target window closed, hidden or minimized.");
         User32.GetWindowThreadProcessId(hwnd, out var pid);
         User32.GetWindowRect(hwnd, out var rect);
         return new(hwnd, pid, Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom),

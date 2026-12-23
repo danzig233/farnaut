@@ -19,7 +19,7 @@ public static class AgentEndpoints
              ctx.Request.Headers.TryGetValue("X-Clawdos-Task", out id)) &&
             (path.StartsWithSegments("/v1/input") || path.StartsWithSegments("/v1/window") ||
              path.StartsWithSegments("/v1/screen") || path.StartsWithSegments("/v1/shell") ||
-             path.StartsWithSegments("/v1/fs") || path == "/v1/agent/observe" || path == "/v1/agent/wait"))
+             path.StartsWithSegments("/v1/fs") || path.StartsWithSegments("/v1/agent/observe") || path == "/v1/agent/wait"))
         {
             if (id.Count != 1 || !AgentTasks.Valid(id[0]))
             {
@@ -53,6 +53,11 @@ public static class AgentEndpoints
         app.MapGet("/v1/agent/observe", (AutomationService ui, VisualService visual, string? find, int? limit, CancellationToken token) =>
             Observe(new(Find: find, Limit: limit ?? 16), ui, visual, token));
         app.MapPost("/v1/agent/observe", Observe);
+        // Older hosts ignore unknown JSON properties. A separate route prevents
+        // a request for one window from silently reading another on those hosts.
+        app.MapPost("/v1/agent/observe/window", (Observation req, AutomationService ui, VisualService visual, CancellationToken token) =>
+            req.Hwnd == null ? Task.FromResult<IResult>(Results.BadRequest(new ApiError("Window handle required.")))
+                : Observe(req, ui, visual, token));
         app.MapGet("/v1/agent/wait", async (AutomationService ui, string? control, bool? stable, bool? gone,
             int? timeoutMs, CancellationToken token) =>
         {
@@ -70,6 +75,8 @@ public static class AgentEndpoints
 
     private static async Task<IResult> Observe(Observation req, AutomationService ui, VisualService visual, CancellationToken token)
     {
+        if (req.Hwnd != null && (req.Mode != "text" || req.Hwnd.Length is < 3 or > 18))
+            return Results.BadRequest(new ApiError("Use a window handle from farnaut windows with text observation."));
         if (req.Limit is < 1 or > 40 || !ValidFilter(req.Find) || req.Session is { Length: > 128 or 0 } ||
             req.Since is { Length: > 64 })
             return Results.BadRequest(new ApiError("Use 1..40 results, a nonempty filter and a short session ID."));

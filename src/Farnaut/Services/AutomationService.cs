@@ -15,23 +15,26 @@ internal sealed record ControlState(ControlKey Key, string Name, Rectangle Bound
 internal sealed record ControlRow(ControlState State, string? Reference);
 internal sealed record ControlView(WindowStamp Window, List<ControlRow> Rows, Dictionary<string, object> Result);
 
-public sealed class AutomationService : IDisposable
+public sealed class AutomationService(WindowManagementService windows) : IDisposable
 {
     private readonly MemoryCache _targets = new(new MemoryCacheOptions { SizeLimit = 2048 });
     private readonly MemoryCache _baselines = new(new MemoryCacheOptions { SizeLimit = 64 });
     private readonly ConcurrentDictionary<nint, byte> _busy = new();
     private readonly SemaphoreSlim _slots = new(4);
+    private const uint WmSetText = 0x000C, BmClick = 0x00F5;
+    private const uint AbortIfHungOrExited = 0x0002 | 0x0020;
     private int _serial = Random.Shared.Next(10000, 999999);
-    private sealed record Target(WindowStamp Window, ControlState State);
+    private sealed record Target(WindowStamp Window, ControlState State, bool Pinned, bool Web);
     private sealed record Item(ControlState State, AutomationElement Element);
     private sealed record Snapshot(WindowStamp Window, List<Item> Items, bool More);
     private sealed record Baseline(WindowStamp Window, string? Find, int Limit, bool Web, string Id, List<ControlRow> Rows);
 
     // A provider call can block inside COM beyond the scan deadline. Keep the worker
     // occupied until it actually returns, but release the HTTP request and input gate.
-    private async Task<T> Bounded<T>(Func<CancellationToken, T> work, CancellationToken token, int timeout = 2500)
+    private async Task<T> Bounded<T>(Func<CancellationToken, T> work, CancellationToken token, int timeout = 2500,
+        nint? pinned = null)
     {
-        var hwnd = User32.GetForegroundWindow();
+        var hwnd = pinned ?? User32.GetForegroundWindow();
         if (!_slots.Wait(0)) throw new TimeoutException("UI Automation workers busy.");
         if (!_busy.TryAdd(hwnd, 0))
         {
@@ -45,7 +48,7 @@ public sealed class AutomationService : IDisposable
             try
             {
                 cancel.ThrowIfCancellationRequested();
-                if (User32.GetForegroundWindow() != hwnd) throw Stale();
+                if (pinned == null && User32.GetForegroundWindow() != hwnd) throw Stale();
                 return work(cancel);
             }
             finally { _busy.TryRemove(hwnd, out _); _slots.Release(); }
@@ -97,9 +100,10 @@ public sealed class AutomationService : IDisposable
         return new(key, cur.Name ?? "", bounds, cur.IsEnabled, cur.HasKeyboardFocus, op, selected, check, expansion, group);
     }
 
-    private static Snapshot Scan(string? find, int limit, CancellationToken token, Target? target = null, bool web = false)
+    private static Snapshot Scan(string? find, int limit, CancellationToken token, Target? target = null,
+        bool web = false, nint? pinned = null)
     {
-        var window = WindowStamp.Read();
+        var window = WindowStamp.Read(pinned);
         if (!Environment.UserInteractive || window.Handle == 0) throw new InvalidOperationException("No foreground desktop.");
         if (target != null && target.Window != window) throw Stale();
         var clock = Stopwatch.StartNew();
@@ -141,9 +145,14 @@ public sealed class AutomationService : IDisposable
             return true;
         }
 
-        bool complete = Visit(root, 0, false, null);
+        // A browser can have hundreds of toolbar and tab controls before its document.
+        // Skip those controls for web-only searches and repeat that scope on dispatch.
+        var documentRoot = web ? root.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document),
+            new PropertyCondition(AutomationElement.IsOffscreenProperty, false))) : null;
+        bool complete = Visit(documentRoot ?? root, 0, documentRoot != null, null);
         token.ThrowIfCancellationRequested();
-        if (WindowStamp.Read() != window) throw Stale();
+        if (WindowStamp.Read(pinned) != window) throw Stale();
         return new(window, items, !complete || partial);
     }
 
@@ -171,6 +180,7 @@ public sealed class AutomationService : IDisposable
     private ControlView Describe(Snapshot snap, Observation request)
     {
         var result = new Dictionary<string, object> { ["hwnd"] = $"0x{snap.Window.Handle:X8}", ["more"] = snap.More };
+        if (request.Hwnd != null) result["windowBound"] = true;
         var session = request.Session;
         var ambiguous = snap.Items.GroupBy(i => i.State.Key)
             .Where(g => g.Key.RuntimeId.Length == 0 || g.Count() > 1).Select(g => g.Key).ToHashSet();
@@ -189,7 +199,7 @@ public sealed class AutomationService : IDisposable
             string? id = null;
             if (s.Enabled && s.Op != "read" && !ambiguous.Contains(s.Key))
             {
-                var target = new Target(snap.Window, s);
+                var target = new Target(snap.Window, s, request.Hwnd != null, request.Web);
                 id = _targets.Get<string>(target);
                 if (id == null || _targets.Get(id) == null)
                 {
@@ -233,7 +243,15 @@ public sealed class AutomationService : IDisposable
 
     internal async Task<ControlView> ObserveAsync(Observation req, CancellationToken token)
     {
-        var snapshot = await Bounded(t => Scan(req.Find, req.Limit, t, web: req.Web), token);
+        nint? pinned = null;
+        if (req.Hwnd != null)
+        {
+            var window = windows.ListWindows().Windows.FirstOrDefault(w =>
+                w.Hwnd.Equals(req.Hwnd, StringComparison.OrdinalIgnoreCase) && !w.Minimized);
+            if (window == null) throw new ArgumentException("Choose a visible, restored HWND from farnaut windows.");
+            pinned = (nint)Convert.ToInt64(window.Hwnd, 16);
+        }
+        var snapshot = await Bounded(t => Scan(req.Find, req.Limit, t, web: req.Web, pinned: pinned), token, pinned: pinned);
         return Describe(snapshot, req);
     }
 
@@ -270,10 +288,14 @@ public sealed class AutomationService : IDisposable
         return null;
     }
 
-    private Item Resolve(string id, CancellationToken token)
+    internal nint? BoundHandle(string? id) =>
+        id != null && _targets.Get<Target>(id) is { Pinned: true } target ? target.Window.Handle : null;
+
+    private Item Resolve(string id, CancellationToken token, nint? pinned = null)
     {
         if (!_targets.TryGetValue<Target>(id, out var target) || target == null) throw Stale();
-        var item = Scan(null, 1, token, target).Items.SingleOrDefault();
+        if (target.Pinned != pinned.HasValue) throw Stale();
+        var item = Scan(null, 1, token, target, target.Web, pinned).Items.SingleOrDefault();
         if (item == null || !item.State.Enabled || item.State.Name != target.State.Name ||
             item.State.Bounds != target.State.Bounds || item.State.Op != target.State.Op ||
             item.State.Selected != target.State.Selected || item.State.Check != target.State.Check ||
@@ -292,21 +314,74 @@ public sealed class AutomationService : IDisposable
         return rect.IsEmpty ? Rectangle.Empty : new Rectangle((int)rect.X, (int)rect.Y, (int)rect.Width, (int)rect.Height);
     }, token, 450);
 
-    public Task<nint> ActAsync(InputAction action, Action dispatch, CancellationToken token) => Bounded(t =>
+    public Task<nint> ActAsync(InputAction action, Action dispatch, CancellationToken token, string? guard)
     {
-        var hwnd = User32.GetForegroundWindow();
-        var item = Resolve(action.Target!, t);
+        var pinned = BoundHandle(action.Target);
+        return Bounded(t => Act(action, dispatch, t, pinned, guard), token, pinned: pinned);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool IsChild(nint parent, nint child);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint SendMessageTimeoutW(nint hwnd, uint message, nint param, string value,
+        uint flags, uint timeout, out nint result);
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
+    private static extern nint SendMessageTimeout(nint hwnd, uint message, nint param, nint value,
+        uint flags, uint timeout, out nint result);
+
+    // Some UIA providers focus the control before performing its action. Restrict
+    // native messages to verified children of the explicitly selected window.
+    private static bool IsNativeChild(nint owner, nint field, int pid, string kind)
+    {
+        if (field == 0 || !IsChild(owner, field)) return false;
+        User32.GetWindowThreadProcessId(field, out var current);
+        if (current != pid) return false;
+        var buffer = new StringBuilder(128);
+        User32.GetClassName(field, buffer, buffer.Capacity);
+        var name = buffer.ToString();
+        return name.Equals(kind, StringComparison.OrdinalIgnoreCase) ||
+            name.StartsWith($"WindowsForms10.{kind}.", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private nint Act(InputAction action, Action dispatch, CancellationToken t, nint? pinned, string? guard)
+    {
+        var hwnd = pinned ?? User32.GetForegroundWindow();
+        var item = Resolve(action.Target!, t, pinned);
         if (action.Type != item.State.Op) throw new InvalidOperationException($"This control requires {item.State.Op}.");
         var element = item.Element;
+        var child = (nint)element.Current.NativeWindowHandle;
+        bool Native(string kind) => pinned != null && item.State.Key.Role == kind &&
+            IsNativeChild(hwnd, child, item.State.Key.Pid, kind);
         Action perform;
         if (action.Type == "type")
         {
             if (element.GetCurrentPattern(ValuePattern.Pattern) is not ValuePattern field || field.Current.IsReadOnly)
                 throw new InvalidOperationException("This control is read-only.");
-            perform = () => field.SetValue(action.Text!);
+            if (Native("Edit"))
+            {
+                perform = () =>
+                {
+                    if (!Native("Edit") || element.Current.IsPassword ||
+                        field.Current.IsReadOnly) throw Stale();
+                    if (SendMessageTimeoutW(child, WmSetText, 0, action.Text!, AbortIfHungOrExited, 1000, out var result) == 0 || result == 0)
+                        throw new InvalidOperationException("Window did not confirm text replacement. Check the field before retrying.");
+                };
+            }
+            else perform = () => field.SetValue(action.Text!);
         }
         else if (element.TryGetCurrentPattern(InvokePattern.Pattern, out var invoke))
-            perform = ((InvokePattern)invoke).Invoke;
+        {
+            if (Native("Button"))
+                perform = () =>
+                {
+                    if (!Native("Button")) throw Stale();
+                    if (SendMessageTimeout(child, BmClick, 0, 0, AbortIfHungOrExited, 1000, out _) == 0)
+                        throw new InvalidOperationException("Button did not respond. Check the result before retrying.");
+                };
+            else perform = ((InvokePattern)invoke).Invoke;
+        }
         else if (element.TryGetCurrentPattern(TogglePattern.Pattern, out var toggle))
             perform = ((TogglePattern)toggle).Toggle;
         else if (element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var select))
@@ -318,13 +393,17 @@ public sealed class AutomationService : IDisposable
         }
         else throw Stale();
         if (element.Current.IsPassword || element.Current.IsOffscreen || !element.Current.IsEnabled ||
+            (pinned == null && User32.GetForegroundWindow() != hwnd)) throw Stale();
+        if (pinned != null && (guard != null || action.ExpectedHwnd != null) &&
             User32.GetForegroundWindow() != hwnd) throw Stale();
+        Desktop.CheckFocus(guard);
+        Desktop.CheckFocus(action.ExpectedHwnd);
         t.ThrowIfCancellationRequested();
         dispatch();
         t.ThrowIfCancellationRequested();
         perform();
         return hwnd;
-    }, token);
+    }
 
     public static bool ProviderError(Exception error) => error is ElementNotAvailableException
         or ElementNotEnabledException or COMException or NotSupportedException or UnauthorizedAccessException;

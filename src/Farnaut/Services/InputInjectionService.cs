@@ -115,7 +115,7 @@ public sealed class InputInjectionService(ScreenCaptureService capture, Automati
         if (a.Target != null)
         {
             control.Mark(a.Type + " " + a.Target);
-            return await ui.ActAsync(a, dispatch, token);
+            return await ui.ActAsync(a, dispatch, token, expectedHwnd);
         }
         if (a.Type is "move" or "click" or "drag" or "scroll")
         {

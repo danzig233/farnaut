@@ -20,6 +20,18 @@ class CliTests(unittest.TestCase):
         self.parser = farnaut.parser_for()
         self.client = farnaut.Client({"url": "https://test", "key": "test", "fingerprint": "abc"})
 
+    def test_shell_partial_output_and_timeout(self):
+        self.client.request = Mock(return_value=dict(stdout="one\r\ntwo\r\n", stderr="warning\r\n",
+                                                     exitCode=-1, timedOut=True, truncated=True))
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(sys, "stdin", io.StringIO()), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = self.client.shell(self.parser.parse_args(["shell", "Write-Output one"]))
+        self.assertEqual(code, 124)
+        self.assertEqual(stdout.getvalue(), "one\ntwo\n")
+        self.assertTrue(stderr.getvalue().startswith("warning\n"))
+        self.assertIn("truncated", stderr.getvalue())
+        self.assertIn("before retrying", stderr.getvalue())
+
     def test_commands(self):
         cases = [
             (["keys", "ctrl+shift+s", "--count", "2"], {"combo": ["ctrl", "shift", "s"], "count": 2}),
@@ -173,6 +185,21 @@ class CliTests(unittest.TestCase):
         result = self.client.perform(self.parser.parse_args(["observe"]))
         self.assertEqual(result["next"], "screenshot")
         self.client.request.assert_called_once_with("agent/observe", params={"find": None, "limit": 16}, timeout=6)
+
+    def test_observe_specific_window(self):
+        self.client.session = None
+        self.client.request = Mock(return_value={"hwnd": "0xABCDEF01", "windowBound": True, "controls": []})
+        args = self.parser.parse_args("observe --web --hwnd 0xabcdef01 --find Attach".split())
+        result = self.client.perform(args)
+        self.assertNotIn("next", result)
+        path, data = self.client.request.call_args.args
+        self.assertEqual((path, data["hwnd"], data["web"]), ("agent/observe/window", "0xabcdef01", True))
+        self.client.request.return_value = {"hwnd": "0x12345678", "windowBound": True}
+        with self.assertRaisesRegex(ValueError, "Window identity"):
+            self.client.perform(args)
+        for flags in ("--hwnd invalid", "--hwnd 0xABCDEF01 --visual", "--hwnd 0xABCDEF01 --layout"):
+            with self.assertRaisesRegex(ValueError, "--hwnd"):
+                self.client.perform(self.parser.parse_args(["observe", *flags.split()]))
 
     def test_ambiguous_window(self):
         window = {"processName": "notepad", "title": "Untitled"}
