@@ -13,10 +13,10 @@ internal static class Brand
     public static Icon Icon(bool active = false)
     {
         using var stream = typeof(Brand).Assembly.GetManifestResourceStream("Farnaut.ico")!;
-        using var helmet = new Icon(stream, 64, 64);
-        if (!active) return (Icon)helmet.Clone();
+        using var planet = new Icon(stream, 64, 64);
+        if (!active) return (Icon)planet.Clone();
 
-        using var bitmap = helmet.ToBitmap();
+        using var bitmap = planet.ToBitmap();
         using (var graphics = Graphics.FromImage(bitmap))
         using (var rim = new SolidBrush(Space))
         using (var green = new SolidBrush(Color.FromArgb(0, 235, 139)))

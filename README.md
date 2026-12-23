@@ -13,10 +13,10 @@ farnaut record 5 --region 100 200 640 360
 
 ### Windows 被控端
 
-1. 按 **Windows 电脑**的处理器选择 `farnaut-win-x64.zip` 或 `farnaut-win-arm64.zip`。解压到新文件夹，双击 `Farnaut.exe` 启动托盘程序。日常使用只需这个入口，程序自带 .NET 运行时，无需注册 Windows 服务。
+1. 在 [GitHub Releases](https://github.com/danzig233/farnaut/releases/latest) 按 **Windows 电脑**的处理器下载 `farnaut-win-x64.zip` 或 `farnaut-win-arm64.zip`。解压到新文件夹，双击 `Farnaut.exe` 启动托盘程序。日常使用只需这个入口，程序自带 .NET 运行时，无需注册 Windows 服务。
 2. 在首次设置窗口里选 Mac 能访问的 Windows 局域网 IP。默认的 `127.0.0.1` 只接受本机连接。跨机器连接请选具体的私网地址，程序会自动生成 HTTPS 证书。
 3. 勾选 **Enable interactive terminal** 开启交互终端。需要操作管理员窗口或运行管理命令时，勾选 **Ask Windows for administrator access at launch**，点击 **Save and start**，在 Windows 上确认 UAC 提示。
-4. 在 Windows 右下角的系统托盘找到带绿色 `>_` 的宇航员头盔。如果没看到，展开隐藏图标。右键 Farnaut，选择 **Copy connection code**。通过可信渠道将连接码传到 Mac。
+4. 在 Windows 右下角的系统托盘找到带米白色星环的橙色行星图标。如果没看到，展开隐藏图标。右键 Farnaut，选择 **Copy connection code**。通过可信渠道将连接码传到 Mac。
 
 ### Mac / Linux 控制端
 
@@ -47,7 +47,7 @@ farnaut connect
 
 ### 看托盘就知道 agent 是否还在工作
 
-任务开始后，头盔右下角亮起**绿色圆点**，悬停显示 `Active (任务数)`。思考、等待、命令失败和结果校验期间都会保留。最后一个任务结束后恢复原图标。这个标记只表示 agent 是否还有工作，不会拦截本机输入。
+任务开始后，行星图标右下角亮起**绿色圆点**，悬停显示 `Active (任务数)`。思考、等待、命令失败和结果校验期间都会保留。最后一个任务结束后恢复原图标。这个标记只表示 agent 是否还有工作，不会拦截本机输入。
 
 | 时机 | agent 执行的命令 |
 | --- | --- |
