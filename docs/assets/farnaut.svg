@@ -27,10 +27,12 @@
     <text x="1" y="181" fill="#fbedd8" font-family="Consolas, 'Liberation Mono', monospace" font-size="23" letter-spacing="4">EVERY MACHINE WITHIN REACH.</text>
   </g>
   <g transform="translate(962 156)">
+    <!-- Draw the far half of the orbit behind the planet. -->
+    <path transform="rotate(-27)" d="M-229 0a229 72 0 0 1 458 0" stroke="#faf2dc" stroke-width="2"/>
     <circle r="129" fill="#ff672e"/>
     <path d="M-127 29H127M-123 44H123M-116 59H116M-108 74H108M-96 89H96M-81 104H81M-58 119H58" stroke="#101c23" stroke-width="6"/>
     <g transform="rotate(-27)" stroke="#faf2dc">
-      <ellipse rx="229" ry="72" stroke-width="2"/>
+      <path d="M-229 0a229 72 0 0 0 458 0" stroke-width="2"/>
       <circle cx="229" r="7" fill="#faf2dc"/>
       <circle cx="-215" cy="-25" r="6" fill="#8af4bf" stroke="none"/>
     </g>
