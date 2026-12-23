@@ -15,18 +15,22 @@ public static class AgentEndpoints
     internal static async Task TrackTask(HttpContext ctx, RequestDelegate next)
     {
         var path = ctx.Request.Path;
-        if ((ctx.Request.Headers.TryGetValue("X-Farnaut-Task", out var id) ||
-             ctx.Request.Headers.TryGetValue("X-Clawdos-Task", out id)) &&
+        var headers = ctx.Request.Headers;
+        bool track = headers.TryGetValue("X-Farnaut-Task", out var id) || headers.TryGetValue("X-Clawdos-Task", out id);
+        if ((track || headers.ContainsKey("X-Farnaut-Note")) &&
             (path.StartsWithSegments("/v1/input") || path.StartsWithSegments("/v1/window") ||
              path.StartsWithSegments("/v1/screen") || path.StartsWithSegments("/v1/shell") ||
              path.StartsWithSegments("/v1/fs") || path.StartsWithSegments("/v1/agent/observe") || path == "/v1/agent/wait"))
         {
-            if (id.Count != 1 || !AgentTasks.Valid(id[0]))
+            if (track && (id.Count != 1 || !AgentTasks.Valid(id[0])))
             {
                 await Results.BadRequest(new ApiError("Invalid task session.")).ExecuteAsync(ctx);
                 return;
             }
-            if (ctx.RequestServices.GetRequiredService<AgentTasks>().Update(id[0]!, "start") == null)
+            var tasks = ctx.RequestServices.GetRequiredService<AgentTasks>();
+            var note = headers["X-Farnaut-Note"].ToString();
+            if (!track) tasks.AppendNote(note);
+            else if (tasks.Update(id[0]!, "start", note) == null)
             {
                 await TaskLimit().ExecuteAsync(ctx);
                 return;
@@ -37,11 +41,11 @@ public static class AgentEndpoints
 
     public static void MapAgentEndpoints(this WebApplication app)
     {
-        app.MapPost("/v1/agent/task", (TaskRequest req, AgentTasks tasks) =>
+        app.MapPost("/v1/agent/task", (TaskRequest req, AgentTasks tasks, HttpRequest request) =>
         {
             if (!AgentTasks.Valid(req.Session) || req.Action is not ("start" or "status" or "done"))
                 return Results.BadRequest(new ApiError("Use start, status or done and a lowercase SHA-256 session ID."));
-            var state = tasks.Update(req.Session, req.Action);
+            var state = tasks.Update(req.Session, req.Action, request.Headers["X-Farnaut-Note"].ToString());
             return state == null ? TaskLimit() : Results.Ok(state);
         });
         app.MapGet("/v1/agent/context", (HttpResponse response, DesktopControl control) =>

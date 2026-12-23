@@ -6,6 +6,29 @@ static void Check(bool condition, string message)
     if (!condition) throw new Exception(message);
 }
 
+static string EncodeNote(string text) => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text));
+var log = new AgentTasks();
+log.Update("a", "start", EncodeNote("hidden"));
+Check(log.Latest == null, "Notes are off by default");
+log.ShowNotes(true);
+log.AppendNote("!");
+log.AppendNote(EncodeNote("a\nb"));
+log.AppendNote(EncodeNote(new string('x', 97)));
+Check(log.Latest == null, "Invalid notes are ignored");
+for (int i = 0; i < 35; i++) log.AppendNote(EncodeNote($"检查 {i}"));
+Check(log.ReadNotes(0) is { Length: 32 } entries && entries[0].Text == "检查 3" &&
+    log.Latest?.Text == "检查 34" && log.ReadNotes(log.Latest.Id) == null, "Bounded incremental history");
+Check(log.Update("b", "start")?.ShowNotes == true, "Opt-in advertised");
+log.Update("a", "done");
+log.Update("b", "done");
+log.AppendNote(EncodeNote("idle"));
+Check(log.Latest?.Text == "检查 34", "Keep completed run for local review only");
+log.Update("c", "start");
+Check(log.Latest == null, "New run starts empty");
+log.AppendNote(EncodeNote("ok"));
+log.ShowNotes(false);
+Check(log.Latest == null && log.Count == 1, "Disabling notes preserves live tasks");
+
 var tasks = new AgentTasks();
 Parallel.For(0, 1024, i => tasks.Update((i % 128).ToString("x64"), "start"));
 Check(tasks.Count == 128, "Parallel starts are idempotent");

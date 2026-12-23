@@ -25,6 +25,8 @@ CONFIG = Path.home() / ".config" / "farnaut"
 
 def parser_for(batch=False):
     parser = argparse.ArgumentParser(prog="farnaut", description=__doc__)
+    if not batch:
+        parser.add_argument("--note", help="brief public step for the optional Windows overlay (96 characters max)")
     commands = parser.add_subparsers(dest="action", required=True)
 
     def command(name, help_text):
@@ -175,7 +177,7 @@ def compression(opts, video=False):
 
 def input_data(opts):
     data = {k: v for k, v in vars(opts).items() if k not in
-            ("action", "out", "after", "monitor", "hwnd", "steps", "verify") and v is not None}
+            ("action", "note", "out", "after", "monitor", "hwnd", "steps", "verify") and v is not None}
     if opts.action == "batch":
         parser = parser_for(batch=True)
         data["actions"] = []
@@ -274,7 +276,10 @@ def pair(code):
 
 
 class Client:
-    def __init__(self, settings=None):
+    def __init__(self, settings=None, *, note=None):
+        if note is not None and (not note.strip() or len(note) > 96 or not note.isprintable()):
+            raise ValueError("--note needs one printable line of up to 96 characters.")
+        self.note = note
         profile = CONFIG
         if settings is None:
             # Read an existing pairing in place. Never mix one profile's key with the other's CA.
@@ -357,8 +362,12 @@ class Client:
         return result
 
     def request(self, path, body=None, *, params=None, timeout=30, image=False, stream=False):
+        headers = self.headers
+        if self.note:
+            headers = {**headers, "X-Farnaut-Note": base64.b64encode(self.note.encode()).decode("ascii")}
+            self.note = None
         response = self.http.request("POST" if body is not None else "GET", self.base + "/v1/" + path,
-            json=body, params=params, headers=self.headers, timeout=timeout, verify=self.ca or True,
+            json=body, params=params, headers=headers, timeout=timeout, verify=self.ca or True,
             allow_redirects=False, stream=stream)
         if not stream:
             self.response_bytes += len(response.content)
@@ -537,20 +546,23 @@ def cli():
         opts = parser_for().parse_args()
         if opts.action == "connect":
             result = pair(getpass.getpass("Paste the private connection code from the Windows tray: ").strip())
-        elif opts.action == "context":
-            state = Client().before_turn(opts.session)
+            emit(result)
+            return int(result.get("ok") is False)
+        client = Client(note=opts.note)
+        if opts.action == "context":
+            state = client.before_turn(opts.session)
             if state:
                 emit({"ctx": state})
             return 0
         elif opts.action == "shell":
-            return Client().shell(opts)
+            return client.shell(opts)
         elif opts.action in ("record", "stream"):
             from farnaut_video import video
-            result = video(Client(), opts)
+            result = video(client, opts)
             if result is None:  # Binary stdout or a preview window
                 return 0
         else:
-            result = Client().perform(opts)
+            result = client.perform(opts)
         emit(result)
         return int(result.get("ok") is False)
     except KeyboardInterrupt:

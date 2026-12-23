@@ -57,8 +57,16 @@ public sealed class AgentPointer(DesktopControl control)
 
     private static void Post(nint target, uint message, uint flags, nint data)
     {
-        if (!PostMessageW(target, message, flags, data))
-            throw new InvalidOperationException($"Window rejected pointer input ({Marshal.GetLastWin32Error()}). Verify state.");
+        // Coordinates already use the recipient’s DPI. Posting from our per-monitor
+        // context would scale mouse messages a second time for DPI-unaware windows.
+        var old = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(target));
+        if (old == 0) throw Unsupported();
+        try
+        {
+            if (!PostMessageW(target, message, flags, data))
+                throw new InvalidOperationException($"Window rejected pointer input ({Marshal.GetLastWin32Error()}). Verify state.");
+        }
+        finally { SetThreadDpiAwarenessContext(old); }
     }
 
     private Point ScrollPoint()

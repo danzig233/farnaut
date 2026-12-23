@@ -645,3 +645,83 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 if fixture.poll() is None:
                     fixture.terminate()
+
+    @unittest.skipUnless(os.getenv("FARNAUT_TEST_UI") == "1", "opens two disposable windows")
+    def test_window_workflow(self):
+        title = uuid.uuid4().hex
+        log = self.home / (title + ".txt")
+        proc = subprocess.Popen(["powershell.exe", "-NoProfile", "-STA", "-File",
+            str(Path(__file__).with_name("window_fixture.ps1")), title, str(log)],
+            creationflags=subprocess.CREATE_NEW_CONSOLE)
+        self.addCleanup(proc.wait, 10)
+        self.addCleanup(proc.terminate)
+
+        def windows():
+            rows = self.client.get(self.base + "window/list", timeout=5).json()["windows"]
+            return {w["title"]: w for w in rows if w["pid"] == proc.pid}
+
+        def window(name, **expected):
+            for _ in range(50):
+                row = windows().get(title + "-" + name)
+                if row and all(row[k] == v for k, v in expected.items()):
+                    return row
+                time.sleep(.1)
+            self.fail(f"{name} did not reach {expected}")
+
+        def focus(name):
+            handle = window(name)["hwnd"]
+            result = self.post("window/focus", hwnd=handle).json()
+            self.assertTrue(result.get("ok"), result)
+            return window(name, isActive=True, minimized=False)
+
+        def controls(handle):
+            view = self.post("agent/observe/window", hwnd=handle).json()
+            self.assertTrue(view["windowBound"])
+            return {row["name"]: row for row in view["controls"]}
+
+        def click(handle, name):
+            ref = controls(handle)[name]["click"]
+            result = self.post("input/agent", actions=[dict(type="click", target=ref)]).json()
+            self.assertTrue(result["ok"], result)
+
+        board = focus("Board")
+        editor = window("Editor", isActive=False)
+        h = editor["hwnd"]
+        refs = controls(h)
+        saved = self.post("input/agent", actions=[
+            dict(type="type", target=refs["Title"]["type"], text="Orbit"),
+            dict(type="click", target=refs["Save"]["click"])]).json()
+        self.assertTrue(saved["ok"], saved)
+        self.assertEqual(log.read_text().splitlines(), ["Saved Orbit True"])
+        window("Board", isActive=True)
+        focus("Editor")
+        click(h, "Reposition")
+        self.assertNotEqual(window("Editor")["rect"]["y"], editor["rect"]["y"])
+        click(h, "MinimizeEditor")
+        window("Editor", minimized=True)
+        self.assertEqual(self.post("agent/observe/window", hwnd=h).status_code, 400)
+        restored = focus("Editor")
+        board = focus("Board")
+        r = board["rect"]
+        # Neither a stale foreground guard nor a drag across windows may dispatch.
+        other = restored["rect"]
+        across = dict(type="drag", fromX=r["x"] + r["w"]//2, fromY=r["y"] + r["h"]//2,
+                      toX=other["x"] + 50, toY=other["y"] + 80)
+        for guard in (h, board["hwnd"]):
+            rejected = self.post("input/pointer", expectedHwnd=guard, actions=[across]).json()
+            self.assertFalse(rejected["ok"], rejected)
+            self.assertEqual((rejected["outcome"], rejected["executedCount"]), ("notExecuted", 0))
+            self.assertIn("Foreground" if guard == h else "within one window", rejected["error"])
+
+        # The source and destination are at 17% and 82% of the board width.
+        # Use a scaled image so both crop mapping and window DPI are exercised.
+        shot = self.client.get(self.base + "screen/region/capture", timeout=5, params=dict(
+            x=r["x"], y=r["y"], width=r["w"], height=r["h"], format="png", maxSide=240))
+        shot.raise_for_status()
+        width = int(shot.headers["X-Image-Width"])
+        height = int(shot.headers["X-Image-Height"])
+        drag = dict(type="drag", fromX=width*17//100, fromY=height*59//100,
+                    toX=width*82//100, toY=height*59//100, frame=shot.headers["X-Frame-Id"], durationMs=450)
+        result = self.post("input/pointer", expectedHwnd=board["hwnd"], actions=[drag], verify="Dropped").json()
+        self.assertTrue(result.get("verified"), result)
+        self.assertEqual(log.read_text().splitlines(), ["Saved Orbit True", "Dropped"])

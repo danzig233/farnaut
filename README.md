@@ -8,7 +8,7 @@
 | --- | --- |
 | Terminal & files | Keep a PowerShell session open across commands, run builds and transfer files. |
 | Desktop & web | Target a window, find controls by name, fill fields, click buttons and check the result. Use window messages for pointer actions without moving the system cursor. |
-| Agent context | Read a compact desktop status, request only UI changes and track active tasks in the tray. |
+| Agent context | Read a compact desktop status, request only UI changes, track active tasks in the tray and follow the current step in an optional floating window. |
 | Vision | Read text with OCR and use screenshot coordinates across displays with different scaling. |
 | Video | Stream or record a region with adjustable quality and a frame rate that adapts to the connection. |
 

@@ -51,6 +51,21 @@ class CliTests(unittest.TestCase):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             self.parser.parse_args(["click", "--args", "{}"])
 
+    def test_public_note_is_sent_once_outside_the_input(self):
+        opts = self.parser.parse_args(["--note", "检查窗口", "click", "3", "4"])
+        self.assertEqual(farnaut.input_data(opts), {"x": 3, "y": 4})
+        settings = {"url": "https://test", "key": "test", "fingerprint": ""}
+        client = farnaut.Client(settings, note=opts.note)
+        client.http.request = Mock(return_value=Mock(status_code=200, content=b"", headers={}))
+        client.request("window/list", image=True)
+        headers = client.http.request.call_args.kwargs["headers"]
+        self.assertEqual(base64.b64decode(headers["X-Farnaut-Note"]).decode(), opts.note)
+        client.request("window/list", image=True)
+        self.assertNotIn("X-Farnaut-Note", client.http.request.call_args.kwargs["headers"])
+        for value in (" ", "x" * 97, "a\nb"):
+            with self.assertRaises(ValueError):
+                farnaut.Client(settings, note=value)
+
     def test_after_capture(self):
         self.client.request = Mock(return_value={"ok": True, "afterCapture": {"format": "jpg",
                                    "data": base64.b64encode(b"jpeg").decode()}})

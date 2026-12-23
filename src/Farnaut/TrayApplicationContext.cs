@@ -15,7 +15,12 @@ namespace Farnaut
         private readonly Func<WebApplication> _appFactory;
         private WebApplication? _app;
         private readonly Icon _normalIcon = Brand.Icon();
-        private readonly Icon _activeIcon = Brand.Icon(true);
+        private readonly Icon?[] _orbit = new Icon?[Brand.OrbitFrames];
+        private readonly System.Windows.Forms.Timer _animation = new() { Interval = 80 };
+        private int _frame;
+        private readonly ToolStripMenuItem _notesMenu = new("Show agent notes");
+        private AgentHistoryWindow? _history;
+        private AgentNotesWindow? _notesWindow;
         private readonly NotifyIcon _trayIcon;
         private readonly ContextMenuStrip _trayMenu;
         private readonly System.Windows.Forms.Timer _trayTimer = new() { Interval = 250 };
@@ -33,6 +38,36 @@ namespace Farnaut
             _trayMenu = new ContextMenuStrip();
             _trayMenu.Items.Add("Start Service", null, OnStartService);
             _trayMenu.Items.Add("Stop Service", null, OnStopService);
+            _animation.Tick += (_, _) => AdvanceOrbit();
+            var preference = configPath + ".show-notes";
+            _notesMenu.Checked = File.Exists(preference);
+            _notesMenu.Click += (_, _) =>
+            {
+                bool enabled = !_notesMenu.Checked;
+                try
+                {
+                    if (enabled) File.WriteAllText(preference, "");
+                    else File.Delete(preference);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(ex.Message, "Farnaut");
+                    return;
+                }
+                _notesMenu.Checked = enabled;
+                _tasks?.ShowNotes(enabled);
+                UpdateActivity(_tasks?.Count > 0);
+            };
+            _trayMenu.Items.Add(_notesMenu);
+            var history = _trayMenu.Items.Add("Agent history...", null, (_, _) =>
+            {
+                if (_tasks == null || !_notesMenu.Checked) return;
+                if (_history == null || _history.IsDisposed) _history = new AgentHistoryWindow();
+                _history.RefreshNotes(_tasks);
+                _history.Show();
+                _history.Activate();
+            });
+            history.Enabled = false;
             var resetTasks = _trayMenu.Items.Add("Clear task indicators", null, (_, _) => _tasks?.Clear());
             resetTasks.Available = false;
             var stopVideo = _trayMenu.Items.Add("Stop video", null, (_, _) => _video?.StopAll());
@@ -96,8 +131,8 @@ namespace Farnaut
             _trayTimer.Tick += (_, _) =>
             {
                 int tasks = _tasks?.Count ?? 0;
-                var icon = tasks > 0 ? _activeIcon : _normalIcon;
-                if (_trayIcon.Icon != icon) _trayIcon.Icon = icon;
+                UpdateActivity(tasks > 0);
+                history.Enabled = _notesMenu.Checked && _tasks?.Latest != null;
                 resetTasks.Available = tasks > 0;
                 resetTasks.Text = $"Clear task indicators ({tasks})";
                 int count = _video?.ActiveCount ?? 0;
@@ -120,6 +155,38 @@ namespace Farnaut
             StartServiceAsync().ConfigureAwait(false);
         }
 
+        private void AdvanceOrbit()
+        {
+            _trayIcon.Icon = _orbit[_frame] ??= Brand.OrbitIcon(_frame);
+            _frame = (_frame + 1) % _orbit.Length;
+        }
+
+        private void UpdateActivity(bool active)
+        {
+            if (active && !_animation.Enabled)
+            {
+                AdvanceOrbit();
+                _animation.Start();
+            }
+            else if (!active && _animation.Enabled)
+            {
+                _animation.Stop();
+                _trayIcon.Icon = _normalIcon;
+            }
+
+            if (_history is { IsDisposed: false })
+            {
+                if (!_notesMenu.Checked || _tasks == null) _history.Close();
+                else _history.RefreshNotes(_tasks);
+            }
+            if (active && _notesMenu.Checked)
+            {
+                _notesWindow ??= new AgentNotesWindow(_normalIcon);
+                _notesWindow.RefreshNotes(_tasks);
+            }
+            else _notesWindow?.RefreshNotes(null);
+        }
+
         private static string RunningText => Program.Elevated ? "Farnaut - Running (Administrator)" : "Farnaut - Running";
 
         private async void OnStartService(object? sender, EventArgs e)
@@ -133,9 +200,11 @@ namespace Farnaut
             try
             {
                 _app = _appFactory();
+                var tasks = _app.Services.GetRequiredService<AgentTasks>();
+                tasks.ShowNotes(_notesMenu.Checked);
                 await _app.StartAsync();
                 _video = _app.Services.GetRequiredService<ScreenVideoService>();
-                _tasks = _app.Services.GetRequiredService<AgentTasks>();
+                _tasks = tasks;
                 _isRunning = true;
                 _trayIcon.Text = RunningText;
                 _trayMenu.Items[0].Enabled = false; // Start
@@ -170,7 +239,7 @@ namespace Farnaut
                 _app = null;
                 _isRunning = false;
                 _tasks = null;
-                _trayIcon.Icon = _normalIcon;
+                UpdateActivity(false);
                 _trayIcon.Text = "Farnaut - Stopped";
                 _trayMenu.Items[0].Enabled = true;  // Start
                 _trayMenu.Items[1].Enabled = false; // Stop
@@ -195,7 +264,7 @@ namespace Farnaut
         {
             MessageBox.Show($"FARNAUT   /   {HealthMetricsService.Version}\n" +
                 "Every machine within reach.\n\n" +
-                "A green dot marks active agent tasks.\n" +
+                "An orbiting satellite marks active agent tasks.\n" +
                 "Use Stop Service to disconnect this computer.",
                 "About Farnaut", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
@@ -209,7 +278,10 @@ namespace Farnaut
                 _trayIcon?.Dispose();
                 _trayMenu?.Dispose();
                 _normalIcon.Dispose();
-                _activeIcon.Dispose();
+                _animation.Dispose();
+                _history?.Dispose();
+                _notesWindow?.Dispose();
+                foreach (var icon in _orbit) icon?.Dispose();
             }
             base.Dispose(disposing);
         }
