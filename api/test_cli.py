@@ -1,0 +1,192 @@
+"""Controller tests that never touch a real desktop."""
+import base64
+import contextlib
+import io
+import json
+import re
+import shlex
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "farnaut" / "scripts"))
+import farnaut
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.parser = farnaut.parser_for()
+        self.client = farnaut.Client({"url": "https://test", "key": "test", "fingerprint": "abc"})
+
+    def test_commands(self):
+        cases = [
+            (["keys", "ctrl+shift+s", "--count", "2"], {"combo": ["ctrl", "shift", "s"], "count": 2}),
+            (["click", "-4", "123", "--modifiers", "shift", "--hwnd", "0x1234"],
+             {"x": -4, "y": 123, "modifiers": ["shift"], "expectedHwnd": "0x1234"}),
+            (["drag", "1", "2", "3", "4", "--duration", "300"], {"fromX": 1, "fromY": 2, "toX": 3, "toY": 4, "durationMs": 300}),
+            (["scroll", "-3"], {"amount": -3}),
+            (["click", "@775", "--wait-close"], {"target": "@775", "waitClose": True}),
+            (["type", "@333", "hello"], {"target": "@333", "text": "hello", "useClipboard": False}),
+            (["batch", "click 5 9", "pause 80", "keys ctrl+a", 'type "你好 world"'],
+             {"actions": [{"type": "click", "x": 5, "y": 9}, {"type": "wait", "ms": 80},
+                          {"type": "keys", "combo": ["ctrl", "a"]}, {"type": "type", "text": "你好 world", "useClipboard": False}]}),
+        ]
+        for args, expected in cases:
+            with self.subTest(args=args):
+                self.assertEqual(farnaut.input_data(self.parser.parse_args(args)), expected)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.parser.parse_args(["click", "--args", "{}"])
+
+    def test_after_capture(self):
+        self.client.request = Mock(return_value={"ok": True, "afterCapture": {"format": "jpg",
+                                   "data": base64.b64encode(b"jpeg").decode()}})
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "after.jpg"
+            result = self.client.perform(self.parser.parse_args(["move", "0", "8", "--out", str(out), "--after", "0"]))
+            self.client.request.assert_called_once_with("input/pointer", {"actions": [
+                {"type": "move", "x": 0, "y": 8}], "captureAfterMs": 0, "monitor": 0})
+            self.assertEqual(out.read_bytes(), b"jpeg")
+            self.assertNotIn("data", result["afterCapture"])
+
+    def test_task_identity_is_independent_of_observation_session(self):
+        with patch.dict(farnaut.os.environ, FARNAUT_SESSION="项目 42"):
+            client = farnaut.Client({"url": "https://test", "key": "test", "fingerprint": "abc"})
+        key = client.headers["X-Farnaut-Task"]
+        self.assertRegex(key, "^[a-f0-9]{64}$")
+        client.request = Mock()
+        client.perform(self.parser.parse_args(["task", "start"]))
+        client.request.assert_called_with("agent/task", {"action": "start", "session": key})
+        client.session = "different observation baseline"
+        client.task("done")
+        client.request.assert_called_with("agent/task", {"action": "done", "session": key})
+        with self.assertRaises(ValueError):
+            client.task("start", " ")
+
+    def test_upgrade_reads_existing_pairing_in_place(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(farnaut.os.environ, {
+                "CLAWDOS_SESSION": "legacy", "CLAWDOS_CONTEXT": "0"}, clear=True):
+            profile = Path(directory) / "farnaut"
+            previous = profile.with_name("clawdos")
+            previous.mkdir()
+            settings = {"url": "https://old", "key": "dummy", "fingerprint": "abc"}
+            old = previous / "connection.json"
+            old.write_text(json.dumps(settings))
+            with patch.object(farnaut, "CONFIG", profile):
+                client = farnaut.Client()
+                self.assertEqual(client.ca, str(previous / "abc.pem"))
+                self.assertEqual(client.session, "legacy")
+                self.assertFalse(client.context_enabled)
+                self.assertEqual(client.headers["X-Clawdos-Task"], client.headers["X-Farnaut-Task"])
+                self.assertFalse(profile.exists())
+                profile.mkdir()
+                new = profile / "connection.json"
+                new.write_text(json.dumps(dict(settings, url="https://new")))
+                with patch.dict(farnaut.os.environ, FARNAUT_SESSION="current", FARNAUT_CONTEXT="1"):
+                    current = farnaut.Client()
+                    self.assertEqual(current.session, "current")
+                    self.assertTrue(current.context_enabled)
+                    self.assertEqual(current.base, "https://new")
+                    self.assertEqual(current.ca, str(profile / "abc.pem"))
+                    self.assertNotIn("X-Clawdos-Task", current.headers)
+                new.write_text("{")
+                with self.assertRaises(ValueError):
+                    farnaut.Client()
+                self.assertEqual(json.loads(old.read_text()), settings)
+
+    def test_context_is_compact_and_per_conversation(self):
+        response = Mock(status_code=200)
+        self.client.http.get = Mock(return_value=response)
+        state = "app=demo hwnd=0x12345678 focus=edit"
+        response.json.return_value = {"ctx": state}
+        self.client.context_enabled = True
+        with tempfile.TemporaryDirectory() as directory, patch.object(farnaut, "CONFIG", Path(directory)):
+            self.assertEqual(self.client.before_turn("one"), state)
+            self.assertIsNone(self.client.before_turn("one"))
+            self.assertEqual(self.client.before_turn("two"), state)
+            self.client.session = "one"
+            response.headers = {"X-Farnaut-Context": state}
+            self.assertEqual(self.client._with_context({}, response), {})
+            response.headers["X-Farnaut-Context"] = state + " dialog"
+            self.assertEqual(self.client._with_context({}, response), {"ctx": state + " dialog"})
+            for path in (Path(directory) / "context").iterdir():
+                self.assertRegex(path.read_text(), "^[a-f0-9]{64}$")
+            self.client.http.get.side_effect = farnaut.requests.Timeout()
+            self.assertIsNone(self.client.before_turn("three"))
+            self.client.context_enabled = False
+            self.client.http.get.reset_mock()
+            self.assertIsNone(self.client.before_turn("one"))
+            self.client.http.get.assert_not_called()
+
+    def test_frame_routes_and_image_options(self):
+        self.client.request = Mock(return_value={"ok": True})
+        self.client.perform(self.parser.parse_args(["click", "5", "13", "--from", "abcd"]))
+        self.client.request.assert_called_once_with("input/pointer", {"actions": [
+            {"type": "click", "x": 5, "y": 13, "frame": "abcd"}]})
+        opts = self.parser.parse_args(["screenshot", "--region", "-1900", "40", "300", "200",
+                                       "--quality", "50", "--max-side", "150"])
+        self.assertEqual(farnaut.screen_request(opts, "capture"), ("screen/region/capture",
+            {"x": -1900, "y": 40, "width": 300, "height": 200, "format": "jpg", "quality": 50, "maxSide": 150}))
+        self.client.request.reset_mock()
+        for cmd in ["click @12 --from abc", "click @12 --count 2", "click @bad", "type @34", "scroll 1 --from abc",
+                    "keys ctrl+a --quality 42", "type @12 example --clipboard", "screenshot bad.png --quality 50",
+                    "wait --timeout 4", "wait app --stable", "screenshot --max-side 0"]:
+            with self.subTest(cmd=cmd), self.assertRaises(ValueError):
+                self.client.perform(self.parser.parse_args(cmd.split()))
+        self.client.request.assert_not_called()
+
+    def test_skill_examples(self):
+        root = Path(farnaut.__file__).parents[1]
+        text = (root / "SKILL.md").read_text(encoding="utf-8")
+        commands = re.findall(r"(?:^|\x60)farnaut ([^\x60\n]+)", text, re.MULTILINE)
+        self.assertGreater(len(commands), 20)
+        for command in commands:
+            with self.subTest(command=command):
+                opts = self.parser.parse_args(shlex.split(command))
+                if opts.action in (*farnaut.INPUTS, "batch"):
+                    farnaut.input_data(opts)
+                if opts.action in ("record", "stream", "screenshot"):
+                    farnaut.screen_request(opts, "capture" if opts.action == "screenshot" else "stream")
+
+    def test_unknown_input_outcome_and_missing_capture(self):
+        self.client.request = Mock(side_effect=farnaut.requests.Timeout())
+        result = self.client.perform(self.parser.parse_args(["click", "@400", "--verify", "saved"]))
+        self.assertEqual(result["outcome"], "unknown")
+        self.client.request.assert_called_once_with("input/agent",
+            {"actions": [{"type": "click", "target": "@400"}], "verify": "saved"})
+        self.client.request = Mock(return_value={"ok": True})
+        result = self.client.perform(self.parser.parse_args(["keys", "ctrl+s", "--out", "missing.jpg"]))
+        self.assertEqual(result["outcome"], "executed")
+
+    def test_private_view_options(self):
+        self.client.request = Mock()
+        for command in ("observe --ocr", "observe --layout --region 0 0 2 3", "observe --visual xyz",
+                        "observe --web --monitor 0", "wait --stable --gone", "observe --quality 50"):
+            with self.assertRaises(ValueError):
+                self.client.perform(self.parser.parse_args(command.split()))
+        self.client.request.assert_not_called()
+
+    def test_empty_ui_suggests_capture_without_taking_one(self):
+        self.client.session = None
+        self.client.request = Mock(return_value={"controls": [], "more": False})
+        result = self.client.perform(self.parser.parse_args(["observe"]))
+        self.assertEqual(result["next"], "screenshot")
+        self.client.request.assert_called_once_with("agent/observe", params={"find": None, "limit": 16}, timeout=6)
+
+    def test_ambiguous_window(self):
+        window = {"processName": "notepad", "title": "Untitled"}
+        self.client.request = Mock(return_value={"windows": [window, window]})
+        with self.assertRaisesRegex(ValueError, "Several"):
+            self.client.perform(self.parser.parse_args(["focus", "notepad"]))
+        self.client.request.assert_called_once_with("window/list")
+
+    def test_pair_checks_certificate_first(self):
+        code = json.dumps({"url": "https://127.0.0.1:17171", "key": "unused", "fingerprint": "BAD"})
+        with tempfile.TemporaryDirectory() as directory, patch.object(farnaut, "CONFIG", Path(directory)), \
+            patch.object(farnaut.ssl, "get_server_certificate", return_value="-----BEGIN CERTIFICATE-----\neA==\n-----END CERTIFICATE-----"), \
+            patch.object(farnaut.Client, "request") as request:
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                farnaut.pair(code)
+            request.assert_not_called()
+            self.assertEqual(list(Path(directory).iterdir()), [])

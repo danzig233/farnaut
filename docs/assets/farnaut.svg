@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 312" width="1200" height="312" fill="none">
+  <title>FARNAUT — Every machine within reach.</title>
+  <defs>
+    <pattern id="grid" width="44" height="44" patternUnits="userSpaceOnUse">
+      <path d="M0 44V0h44" stroke="#24414a" stroke-width="1"/>
+    </pattern>
+    <path id="star" d="m0-13 2 11 11 2-11 2-2 11-2-11-11-2 11-2Z" fill="#faf2dc"/>
+    <path id="A" fill-rule="evenodd" d="M0 84V25Q0 0 27 0H53Q80 0 80 25V84H59V56H21V84ZM21 39H59V26Q59 18 51 18H29Q21 18 21 26Z"/>
+  </defs>
+  <rect width="1200" height="312" rx="12" fill="#101c23"/>
+  <path fill="url(#grid)" d="M744 0H1188Q1200 0 1200 12V300Q1200 312 1188 312H744Z"/>
+  <g transform="translate(70 64)">
+    <g transform="skewX(-22)">
+      <path fill="#ff672e" d="M0 0h45v10H0z"/>
+      <path fill="#ff9e47" d="M50 0h45v10H50z"/>
+      <path fill="#ffda93" d="M100 0h45v10H100z"/>
+    </g>
+    <g transform="translate(0 40)" fill="#faf2dc">
+      <path d="M0 84V0H73V18H21V36H67V54H21V84Z"/>
+      <use href="#A" x="84"/>
+      <path transform="translate(179)" fill-rule="evenodd" d="M0 84V0H52Q78 0 78 24V31Q78 49 61 53L84 84H59L38 55H21V84ZM21 38H48Q57 38 57 30V26Q57 18 48 18H21Z"/>
+      <path transform="translate(275)" d="M0 84V0H24L61 53V0H81V84H58L20 30V84Z"/>
+      <use href="#A" x="371"/>
+      <path transform="translate(466)" d="M0 0H21V57Q21 66 30 66H51Q60 66 60 57V0H81V58Q81 84 54 84H27Q0 84 0 58Z"/>
+      <path transform="translate(559)" d="M0 0H82V18H52V84H30V18H0Z"/>
+    </g>
+    <text x="1" y="181" fill="#fbedd8" font-family="Consolas, 'Liberation Mono', monospace" font-size="23" letter-spacing="4">EVERY MACHINE WITHIN REACH.</text>
+  </g>
+  <g transform="translate(962 156)">
+    <circle r="129" fill="#ff672e"/>
+    <path d="M-127 29H127M-123 44H123M-116 59H116M-108 74H108M-96 89H96M-81 104H81M-58 119H58" stroke="#101c23" stroke-width="6"/>
+    <g transform="rotate(-27)" stroke="#faf2dc">
+      <ellipse rx="229" ry="72" stroke-width="2"/>
+      <circle cx="229" r="7" fill="#faf2dc"/>
+      <circle cx="-215" cy="-25" r="6" fill="#8af4bf" stroke="none"/>
+    </g>
+    <use href="#star" x="-175" y="-95"/>
+    <use href="#star" x="144" y="64"/>
+    <g transform="rotate(-10) scale(1.45) translate(-64 -64)">
+      <g stroke="#101c23" stroke-width="5" stroke-linejoin="round">
+        <path fill="#ff672e" d="M32 93h64l10 18v9H22v-9z"/>
+        <rect x="3" y="48" width="122" height="36" rx="10" fill="#ff672e"/>
+        <path fill="#faf2dc" d="M15 62C15 26 32 5 64 5s49 21 49 57c0 31-14 49-49 49S15 93 15 62Z"/>
+        <path fill="#132630" d="M21 63c0-22 11-29 43-29s43 7 43 29c0 24-14 33-43 33s-43-9-43-33Z"/>
+      </g>
+      <path fill="#24525a" d="M29 65c0-20 10-23 35-23 15 0 24 1 30 6-29-1-47 6-62 24q-3-2-3-7Z"/>
+      <path d="m47 53 13 12-13 12m22-1h13" stroke="#8af4bf" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/>
+      <path d="M49 14h30l-4 9H53Z" fill="#ff672e"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <title>Farnaut terminal helmet</title>
+  <g stroke="#101c23" stroke-width="5" stroke-linejoin="round">
+    <path fill="#ff672e" d="M32 93h64l10 18v9H22v-9z"/>
+    <rect x="3" y="48" width="122" height="36" rx="10" fill="#ff672e"/>
+    <path fill="#faf2dc" d="M15 62C15 26 32 5 64 5s49 21 49 57c0 31-14 49-49 49S15 93 15 62Z"/>
+    <path fill="#132630" d="M21 63c0-22 11-29 43-29s43 7 43 29c0 24-14 33-43 33s-43-9-43-33Z"/>
+  </g>
+  <path fill="#24525a" d="M29 65c0-20 10-23 35-23 15 0 24 1 30 6-29-1-47 6-62 24q-3-2-3-7Z"/>
+  <path d="m47 53 13 12-13 12m22-1h13" stroke="#8af4bf" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M49 14h30l-4 9H53Z" fill="#ff672e"/>
+</svg>

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "farnaut"
+version = "0.7.0"
+description = "Control your Windows terminal and desktop from macOS or Linux"
+requires-python = ">=3.10"
+dependencies = ["requests>=2.31,<3", "websockets>=15,<17", "av>=14,<18", "pygame-ce>=2.5.3,<3"]
+
+[project.scripts]
+farnaut = "farnaut:cli"
+
+[tool.setuptools]
+package-dir = {"" = "scripts"}
+py-modules = ["farnaut", "farnaut_terminal", "farnaut_video", "farnaut_observe", "farnaut_keyframes"]
+
+[tool.setuptools.data-files]
+"share/farnaut" = ["SKILL.md"]
