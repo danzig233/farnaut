@@ -268,6 +268,21 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         for data in ({}, {"hwnd": "bad"}, {"hwnd": "0x00000000"}, {"hwnd": "0x00000000", "mode": "visual"}):
             self.assertEqual(self.post("agent/observe/window", **data).status_code, 400)
 
+    @unittest.skipUnless(os.getenv("FARNAUT_TEST_EXPLORER_HWND"), "requires a restored File Explorer test window")
+    def test_explorer_observation(self):
+        hwnd = os.environ["FARNAUT_TEST_EXPLORER_HWND"]
+        windows = self.client.get(self.base + "window/list", timeout=5).json()["windows"]
+        self.assertTrue(any(w["hwnd"] == hwnd and w["processName"].lower() == "explorer"
+                            and not w["minimized"] for w in windows))
+        # A no-match filter walks past the first few controls, including Explorer
+        # containers with no UIA ControlType, without returning actual file names.
+        response = self.post("agent/observe/window", hwnd=hwnd, find=uuid.uuid4().hex)
+        response.raise_for_status()
+        view = response.json()
+        self.assertTrue(view["windowBound"])
+        self.assertEqual(view["hwnd"], hwnd)
+        self.assertEqual(view["controls"], [])
+
     @unittest.skipUnless(os.getenv("FARNAUT_TEST_BACKGROUND") == "1", "opens an inactive test form")
     def test_window_bound_references(self):
         title = uuid.uuid4().hex

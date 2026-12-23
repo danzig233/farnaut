@@ -123,7 +123,8 @@ public sealed class AutomationService(WindowManagementService windows) : IDispos
                 if (++visited > 400 || clock.ElapsedMilliseconds > 1500) return false;
                 var cur = e.Cached;
                 if (cur.IsPassword) continue;
-                var role = cur.ControlType.ProgrammaticName.Split('.').Last();
+                // Explorer can omit ControlType on a container. Keep walking its children.
+                var role = cur.ControlType?.ProgrammaticName?.Split('.').Last() ?? "Custom";
                 var document = inDocument || role == "Document";
                 if (!cur.IsOffscreen && (!web || document) &&
                     (find == null || (cur.Name ?? "").Contains(find, StringComparison.OrdinalIgnoreCase)))
