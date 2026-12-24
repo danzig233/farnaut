@@ -32,6 +32,18 @@ class CliTests(unittest.TestCase):
         self.assertIn("truncated", stderr.getvalue())
         self.assertIn("before retrying", stderr.getvalue())
 
+    def test_arrange_exact_handle_and_check_effect(self):
+        row = dict(hwnd="0x0012", pid=100, isActive=False, rect=dict(x=0, y=0, w=350, h=300))
+        self.client.request = Mock(return_value={"windows":[row]})
+        self.client.powershell = Mock(return_value=dict(exitCode=0, timedOut=False))
+        args = self.parser.parse_args("arrange 0x12 right --region -350 0 700 300".split())
+        self.assertTrue(self.client.perform(args)["ok"])
+        self.assertIn("$owner -ne 100", self.client.powershell.call_args.args[0])
+        with self.assertRaises(ValueError):
+            self.client.arrange("title", "left", [0,0,700,300])
+        self.client.request.side_effect = [{"windows":[row]}, {"windows":[dict(row,pid=101)]}]
+        self.assertEqual(self.client.perform(args)["outcome"],"unknown")
+
     def test_commands(self):
         cases = [
             (["keys", "ctrl+shift+s", "--count", "2"], {"combo": ["ctrl", "shift", "s"], "count": 2}),

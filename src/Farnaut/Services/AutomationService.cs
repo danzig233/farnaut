@@ -181,7 +181,12 @@ public sealed class AutomationService(WindowManagementService windows) : IDispos
     private ControlView Describe(Snapshot snap, Observation request)
     {
         var result = new Dictionary<string, object> { ["hwnd"] = $"0x{snap.Window.Handle:X8}", ["more"] = snap.More };
-        if (request.Hwnd != null) result["windowBound"] = true;
+        if (request.Hwnd != null)
+        {
+            result["windowBound"] = true;
+            // Bind the owner to this snapshot; controllers need not list all windows for each step.
+            result["pid"] = snap.Window.Pid;
+        }
         var session = request.Session;
         var ambiguous = snap.Items.GroupBy(i => i.State.Key)
             .Where(g => g.Key.RuntimeId.Length == 0 || g.Count() > 1).Select(g => g.Key).ToHashSet();

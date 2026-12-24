@@ -4,10 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "farnaut"
-version = "0.7.2"
+version = "0.8.0"
 description = "Control your Windows terminal and desktop from macOS or Linux"
 requires-python = ">=3.10"
 dependencies = ["requests>=2.31,<3", "websockets>=15,<17", "av>=14,<18", "pygame-ce>=2.5.3,<3"]
+
+[project.optional-dependencies]
+live = ["keyring>=25,<26", "playwright>=1.50,<2"]
 
 [project.scripts]
 farnaut = "farnaut:cli"
@@ -15,6 +18,11 @@ farnaut = "farnaut:cli"
 [tool.setuptools]
 package-dir = {"" = "scripts"}
 py-modules = ["farnaut", "farnaut_terminal", "farnaut_video", "farnaut_observe", "farnaut_keyframes"]
+packages = ["farnaut_live"]
+
+[tool.setuptools.package-data]
+farnaut_live = ["*.html", "*.js", "LIVE.md", "DELEGATION.md"]
 
 [tool.setuptools.data-files]
 "share/farnaut" = ["SKILL.md"]
+"share/farnaut/scripts/farnaut_live" = ["scripts/farnaut_live/DELEGATION.md"]

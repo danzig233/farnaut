@@ -18,6 +18,8 @@ from urllib.parse import urlsplit
 
 import requests
 
+from farnaut_live import Watch
+
 
 INPUTS = ("click", "move", "drag", "scroll", "keys", "type")
 CONFIG = Path.home() / ".config" / "farnaut"
@@ -54,6 +56,28 @@ def parser_for(batch=False):
 
     if not batch:
         command("connect", "Pair once using Copy connection code in the Windows tray")
+        from farnaut_live import add_commands
+        watch = command("watch", "Observe locally, wait for changes or review the last few seconds")
+        sub = watch.add_subparsers(dest="operation", required=True)
+        start = sub.add_parser("start", help="Start local observation without a model")
+        area_options(start)
+        start.set_defaults(monitor=None, maxSide=960, quality=65)
+        start.add_argument("--fps", type=int, help="Fixed sampling rate 1..15 (default adaptive)")
+        start.add_argument("--seconds", type=int, default=300, help="Feed lifetime 1..300 seconds")
+        frame = sub.add_parser("frame", help="Save the latest JPEG, optionally after a change")
+        frame.add_argument("file")
+        frame.add_argument("--wait-change", type=int, default=0, metavar="SECONDS")
+        frame.add_argument("--since", help="Include changes since a previous frame cursor, even before this wait")
+        replay = sub.add_parser("replay", help="Save up to three recent JPEGs in a new directory")
+        replay.add_argument("directory")
+        replay.add_argument("--seconds", type=int, default=6, help="Look back 1..6 seconds")
+        detail = sub.add_parser("detail", help="Capture native pixels around a watch image point, with a fresh frame ID")
+        detail.add_argument("file")
+        detail.add_argument("x", type=int)
+        detail.add_argument("y", type=int)
+        sub.add_parser("status", help="Check capture bounds and freshness")
+        sub.add_parser("stop", help="Release the feed and clear in-memory history")
+        add_commands(command("live", "Delegate a scoped task to OpenAI (optional Beta)"), area_options)
         task = command("task", "Mark a Windows tray task active, inspect it, or finish after verification")
         task.add_argument("operation", choices=("start", "status", "done"))
         task.add_argument("--session", help="task ID, defaults to FARNAUT_SESSION or this controller's default task")
@@ -81,6 +105,10 @@ def parser_for(batch=False):
         p.set_defaults(monitor=None)
         p.add_argument("--out", type=Path, help="directory for layout and visual images")
         command("windows", "List windows with their handles and positions")
+        p = command("arrange", "Place a window in a physical desktop region and check its bounds")
+        p.add_argument("hwnd")
+        p.add_argument("placement", choices=("left", "right", "fill"))
+        p.add_argument("--region", type=int, nargs=4, required=True, metavar=("X", "Y", "W", "H"))
         for action, help_text in [("focus", "Focus one window"), ("wait", "Wait for a window to appear")]:
             p = command(action, help_text)
             p.add_argument("window", nargs="?" if action == "wait" else None,
@@ -418,6 +446,14 @@ class Client:
                 raise TimeoutError("No matching window found")
             time.sleep(.2)
 
+    def powershell(self, script, *, timeout, cwd=None, stdin=None):
+        prelude = "[Console]::InputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
+        payload = {"command": "powershell", "workingDir": cwd, "timeoutMs": timeout * 1000,
+                   "args": ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", prelude + script]}
+        if stdin is not None:
+            payload["stdin"] = stdin
+        return self.request("shell/exec", payload, timeout=timeout + 5)
+
     def shell(self, opts):
         if opts.session is not None and (opts.script is None or opts.cwd or not opts.session):
             raise ValueError("Use shell --session NAME 'command'. Use Set-Location inside the session.")
@@ -427,18 +463,14 @@ class Client:
         if not 1 <= opts.timeout <= 120:
             raise ValueError("--timeout must be 1..120 seconds")
         script = opts.script if opts.script is not None else sys.stdin.read()
-        prelude = "[Console]::InputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
-        payload = {"command": "powershell", "workingDir": opts.cwd, "timeoutMs": opts.timeout * 1000,
-                   "args": ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", prelude + script]}
-        if opts.script is not None and not sys.stdin.isatty():
-            payload["stdin"] = sys.stdin.read()
+        stdin = sys.stdin.read() if opts.script is not None and not sys.stdin.isatty() else None
         if opts.session:
-            if payload.get("stdin"):
+            if stdin:
                 raise ValueError("Named sessions do not accept piped stdin.")
             result = self.request("shell/session", {"session": opts.session, "script": script,
                                   "timeoutMs": opts.timeout * 1000}, timeout=opts.timeout + 5)
         else:
-            result = self.request("shell/exec", payload, timeout=opts.timeout + 5)
+            result = self.powershell(script, timeout=opts.timeout, cwd=opts.cwd, stdin=stdin)
         # PowerShell returns CRLF. Let the local text streams handle newlines once.
         sys.stdout.write(result["stdout"].replace("\r\n", "\n"))
         sys.stderr.write(result["stderr"].replace("\r\n", "\n"))
@@ -449,6 +481,50 @@ class Client:
             return 124
         code = result["exitCode"]
         return code if 0 <= code <= 255 else 1
+
+    def screenshot(self, opts, *, exclusive=False):
+        path, params = screen_request(opts, "capture")
+        resp = self.request(path, params=params, image=True)
+        if exclusive:
+            actual = [int(resp.headers["X-Desktop-"+k]) for k in ("X","Y","Width","Height")]
+            if actual != opts.region:
+                raise ValueError("Capture bounds changed. Refresh the watch.")
+        with Path(opts.file).open("xb" if exclusive else "wb") as output:
+            output.write(resp.content)
+        meta = {"ok": True, "saved_to": opts.file, "bytes": len(resp.content)}
+        for key, header in (("x", "Desktop-X"), ("y", "Desktop-Y"), ("width", "Image-Width"),
+                            ("height", "Image-Height"), ("desktopWidth", "Desktop-Width"),
+                            ("desktopHeight", "Desktop-Height")):
+            if "X-" + header in resp.headers:
+                meta[key] = int(resp.headers["X-" + header])
+        if resp.headers.get("X-Frame-Id"):
+            meta["frame"] = resp.headers["X-Frame-Id"]
+        return self._with_context(meta, resp)
+
+    def arrange(self, hwnd, placement, region):
+        from farnaut_live.desktop import arrange, handles
+        handle = int(handles(hwnd)[0], 16)
+        def target():
+            rows = self.request("window/list")["windows"]
+            return next((row for row in rows if int(row["hwnd"], 16) == handle), None)
+
+        window = target()
+        if not window:
+            raise ValueError("Window not found. Refresh windows.")
+        try:
+            expected = arrange(self, window, region, placement)
+            for _ in range(8):
+                current = target()
+                if not current or current["pid"] != window["pid"]:
+                    raise ValueError("Window changed")
+                actual = current["rect"]
+                if actual == expected:
+                    break
+                time.sleep(.06)
+        except (ValueError, requests.RequestException, SystemExit):
+            return {"ok":False, "outcome":"unknown", "error":"Check window bounds before retrying."}
+        return {"ok":actual == expected, "outcome":"executed", "hwnd":window["hwnd"],
+                "rect":actual, "expected":expected, "isActive":current["isActive"]}
 
     def perform(self, opts):
         action = opts.action
@@ -482,18 +558,9 @@ class Client:
         if action in ("wait", "focus"):
             return self.window(opts)
         if action == "screenshot":
-            path, params = screen_request(opts, "capture")
-            resp = self.request(path, params=params, image=True)
-            Path(opts.file).write_bytes(resp.content)
-            meta = {"ok": True, "saved_to": opts.file, "bytes": len(resp.content)}
-            for key, header in (("x", "Desktop-X"), ("y", "Desktop-Y"), ("width", "Image-Width"),
-                                ("height", "Image-Height"), ("desktopWidth", "Desktop-Width"),
-                                ("desktopHeight", "Desktop-Height")):
-                if "X-" + header in resp.headers:
-                    meta[key] = int(resp.headers["X-" + header])
-            if resp.headers.get("X-Frame-Id"):
-                meta["frame"] = resp.headers["X-Frame-Id"]
-            return self._with_context(meta, resp)
+            return self.screenshot(opts)
+        if action == "arrange":
+            return self.arrange(opts.hwnd, opts.placement, opts.region)
         if action in (*INPUTS, "batch"):
             data = input_data(opts)
             mouse = ("move", "click", "scroll", "drag")
@@ -541,9 +608,32 @@ def emit(value, stream=None):
     print(json.dumps(value, ensure_ascii=False, separators=(",", ":")), file=stream or sys.stdout)
 
 
+def local_watch(opts):
+    watch = Watch()
+    if opts.operation == "start":
+        return watch.start(region=opts.region, monitor=opts.monitor, fps=opts.fps,
+                           seconds=opts.seconds, max_side=opts.maxSide, quality=opts.quality)
+    if opts.operation == "frame":
+        return watch.frame(opts.file, wait_change=opts.wait_change, since=opts.since)
+    if opts.operation == "detail":
+        return watch.detail(opts.file, opts.x, opts.y)
+    if opts.operation == "replay":
+        return watch.replay(opts.directory, seconds=opts.seconds)
+    return watch.status() if opts.operation == "status" else watch.stop()
+
+
 def cli():
     try:
         opts = parser_for().parse_args()
+        if opts.action == "watch":
+            result = local_watch(opts)
+            emit(result)
+            return int(result.get("ok") is False)
+        if opts.action == "live":
+            from farnaut_live import run
+            result = run(opts)
+            emit(result)
+            return int(result.get("ok") is False)
         if opts.action == "connect":
             result = pair(getpass.getpass("Paste the private connection code from the Windows tray: ").strip())
             emit(result)

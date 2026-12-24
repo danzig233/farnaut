@@ -1,66 +1,70 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using Farnaut.Services;
 
 namespace Farnaut;
 
 internal sealed class AgentNotesWindow : Form
 {
-    private readonly Icon _planet;
-    private const int FadeInMs = 200, SlideMs = 230, IdleMs = 4000, FadeOutMs = 320;
-    private double _initialOpacity;
-    private long _lastId;
-    private AgentTasks.Note? _current, _outgoing;
+    private readonly Bitmap _planet;
+    private readonly FontFamily _latin = new("Segoe UI");
+    private readonly FontFamily _cjk;
+    private const int FadeInMs = 200, SlideMs = 150, IdleMs = 4000, FadeOutMs = 320;
     private readonly System.Windows.Forms.Timer _animation = new() { Interval = 16 };
-    private long _start;
+    private long _start, _lastId;
+    private byte _alpha, _initialAlpha;
+    private string _current = "", _visible = "", _outgoing = "";
+    private int[] _starts = [];
     private Point? _drag;
     private bool _placed;
     private int Px(int value) => (int)Math.Round(value * DeviceDpi / 96.0);
 
     public AgentNotesWindow(Icon planet)
     {
-        _planet = planet;
+        _planet = planet.ToBitmap();
+        try { _cjk = new FontFamily("Microsoft YaHei UI"); }
+        catch (ArgumentException) { _cjk = new FontFamily("Segoe UI"); }
         Text = "Farnaut agent notes";
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
         TopMost = true;
-        DoubleBuffered = true;
-        BackColor = Brand.Space;
-        ResizeRedraw = true;
         AutoScaleMode = AutoScaleMode.Dpi;
         _animation.Tick += (_, _) => Animate();
+        DpiChanged += (_, _) => BeginInvoke(() => { if (Visible && !IsDisposed) Animate(); });
     }
 
     private void Animate()
     {
         long elapsed = Environment.TickCount64 - _start;
-        if (elapsed >= IdleMs + FadeOutMs)
+        if (elapsed >= IdleMs + FadeOutMs || _starts.Length == 0)
         {
             Dismiss();
             return;
         }
-        if (elapsed >= IdleMs)
-        {
-            _animation.Interval = 16;
-            Opacity = 1 - (elapsed - IdleMs) / (double)FadeOutMs;
-            return;
-        }
-        if (_initialOpacity < 1)
-            Opacity = _initialOpacity + (1 - _initialOpacity) * Math.Min(1, elapsed / (double)FadeInMs);
-        if (_outgoing != null)
-        {
-            if (elapsed >= SlideMs) _outgoing = null;
-            Invalidate();
-        }
-        // Sleep through the stationary part of the notification.
-        if (_outgoing == null && Opacity >= 1)
-            _animation.Interval = (int)(IdleMs - elapsed);
+        _alpha = elapsed < IdleMs
+            ? (byte)(_initialAlpha + (255 - _initialAlpha) * Math.Min(1, elapsed / (double)FadeInMs))
+            : (byte)(255 * (1 - (elapsed - IdleMs) / (double)FadeOutMs));
+
+        // Reveal graphemes, not UTF-16 units. Long notes catch up within a second.
+        int duration = Math.Min(950, _starts.Length * 28);
+        int count = Math.Min(_starts.Length, 1 + (int)(elapsed * _starts.Length / duration));
+        _visible = count == _starts.Length ? _current : _current[.._starts[count]];
+        if (elapsed >= SlideMs) _outgoing = "";
+        float transition = _outgoing.Length == 0 ? 1 : (float)elapsed / SlideMs;
+        DrawLayer(transition);
+        _animation.Interval = _visible == _current && _alpha == 255 && elapsed < IdleMs
+            ? (int)(IdleMs - elapsed) : 16;
     }
 
     private void Dismiss()
     {
         _animation.Stop();
         Hide();
-        _current = _outgoing = null;
+        _current = _visible = _outgoing = "";
+        _starts = [];
         _drag = null;
     }
 
@@ -70,7 +74,7 @@ internal sealed class AgentNotesWindow : Form
         get
         {
             var p = base.CreateParams;
-            p.ExStyle |= 0x08000000 | 0x80; // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+            p.ExStyle |= 0x08000000 | 0x80 | 0x80000; // NOACTIVATE | TOOLWINDOW | LAYERED
             return p;
         }
     }
@@ -90,32 +94,28 @@ internal sealed class AgentNotesWindow : Form
             if (Visible) Dismiss();
             return;
         }
-        // Polling the same note after fade-out must not bring it back.
         if (next.Id == _lastId) return;
         _lastId = next.Id;
-        _outgoing = _current;
-        _current = next;
+        _outgoing = _visible;
+        _current = next.Text;
+        _starts = StringInfo.ParseCombiningCharacters(_current);
         _start = Environment.TickCount64;
-        if (!Visible) Opacity = 0;
-        _initialOpacity = Opacity;
-        _animation.Interval = 16;
-        _animation.Start();
-        Invalidate();
-        if (Visible) return;
+        _initialAlpha = Visible ? _alpha : (byte)0;
         if (!_placed || !Screen.AllScreens.Any(s => s.WorkingArea.Contains(Location)))
         {
             var area = Screen.PrimaryScreen!.WorkingArea;
-            ClientSize = new(Px(344), Px(100));
+            ClientSize = new(Px(400), Px(180));
             Location = new(area.Right - Width - Px(16), area.Bottom - Height - Px(16));
             _placed = true;
         }
-        Show();
+        Animate();
+        if (!Visible) Show();
+        _animation.Start();
     }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left || e.Y >= Px(36)) return;
-        _drag = e.Location;
+        if (e.Button == MouseButtons.Left) _drag = e.Location;
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -128,36 +128,87 @@ internal sealed class AgentNotesWindow : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _animation.Dispose();
+        if (disposing)
+        {
+            _animation.Dispose();
+            _latin.Dispose();
+            _cjk.Dispose();
+            _planet.Dispose();
+        }
         base.Dispose(disposing);
     }
 
-    protected override void OnPaint(PaintEventArgs e)
+    private void DrawLayer(float transition)
     {
-        var g = e.Graphics;
-        using var line = new Pen(Color.FromArgb(55, 76, 85));
-
-        using var title = new Font("Segoe UI", 9, FontStyle.Bold);
-        using var body = new Font("Segoe UI", 10);
-        const TextFormatFlags style = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
-        g.DrawRectangle(line, 0, 0, Width - 1, Height - 1);
-        g.DrawIcon(_planet, new Rectangle(Px(11), Px(6), Px(24), Px(24)));
-        TextRenderer.DrawText(g, "FARNAUT", title, new Point(Px(42), Px(9)), Brand.Ivory, style);
-        g.DrawLine(line, 0, Px(36), Width, Px(36));
-        if (_current == null) return;
-        int h = Height - Px(36);
-        g.SetClip(new Rectangle(1, Px(37), Width - 2, h - 2));
-        double progress = Math.Min(1, (Environment.TickCount64 - _start) / (double)SlideMs);
-        int offset = _outgoing == null ? 0 : (int)(h * (1 - progress * progress * (3 - 2 * progress)));
-        void Draw(string text, int dy)
+        using var bitmap = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(bitmap))
         {
-            var bounds = new Rectangle(Px(14), Px(36) + dy, Width - Px(28), h);
-            TextRenderer.DrawText(g, text, body, bounds, Brand.Ivory, style | TextFormatFlags.WordBreak |
-                TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsClipping);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            float scale = DeviceDpi / 96f;
+            g.ScaleTransform(scale, scale);
+            using var format = (StringFormat)StringFormat.GenericTypographic.Clone();
+            format.Trimming = StringTrimming.EllipsisCharacter;
+            format.FormatFlags = StringFormatFlags.LineLimit;
+            var family = _current.Any(c => c >= '\u3000') ? _cjk : _latin;
+            using var font = new Font(family, 18f, FontStyle.Regular, GraphicsUnit.Pixel);
+            // Lay out the full message once per frame, so the first line stays
+            // anchored as the next line begins typing.
+            var height = g.MeasureString(_current, font, 340, format).Height;
+            float top = 180 - Math.Clamp(height, 27, 162) - 9;
+            g.DrawImage(_planet, new Rectangle(3, (int)top - 4, 36, 36));
+
+            void Draw(string text, float y, float opacity)
+            {
+                if (opacity <= 0 || text.Length == 0) return;
+                using var path = new GraphicsPath();
+                path.AddString(text, family, (int)FontStyle.Regular, 18f,
+                    new RectangleF(47, y, 340, 166), format);
+                using var shadow = new Pen(Color.FromArgb((int)(70 * opacity), 5, 14, 18), 5f) { LineJoin = LineJoin.Round };
+                using var rim = new Pen(Color.FromArgb((int)(235 * opacity), Brand.Space), 2.8f) { LineJoin = LineJoin.Round };
+                using var ink = new SolidBrush(Color.FromArgb((int)(255 * opacity), 255, 251, 240));
+                g.DrawPath(shadow, path);
+                g.DrawPath(rim, path);
+                g.FillPath(ink, path);
+            }
+            Draw(_outgoing, top - transition * 14, 1 - transition);
+            Draw(_visible, top + (1 - transition) * 10, transition);
         }
-        if (_outgoing != null) Draw(_outgoing.Text, offset - h);
-        Draw(_current.Text, offset);
+        Present(bitmap, _alpha);
     }
+
+    // Per-pixel alpha preserves antialiased edges and passes clicks through the empty background.
+    private void Present(Bitmap bitmap, byte alpha)
+    {
+        var dc = CreateCompatibleDC(0);
+        if (dc == 0) return;
+        nint handle = 0, old = 0;
+        try
+        {
+            handle = bitmap.GetHbitmap(Color.FromArgb(0));
+            old = SelectObject(dc, handle);
+            var origin = Point.Empty;
+            var size = bitmap.Size;
+            var location = Location;
+            var blend = new Blend { Alpha = alpha, Format = 1 }; // AC_SRC_ALPHA
+            UpdateLayeredWindow(Handle, 0, ref location, ref size, dc, ref origin, 0, ref blend, 2);
+        }
+        finally
+        {
+            if (old != 0) SelectObject(dc, old);
+            if (handle != 0) Native.Gdi32.DeleteObject(handle);
+            DeleteDC(dc);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Blend { public byte Op, Flags, Alpha, Format; }
+    [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint source);
+    [DllImport("gdi32.dll")] private static extern nint SelectObject(nint dc, nint obj);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(nint dc);
+    [DllImport("user32.dll")]
+    private static extern bool UpdateLayeredWindow(nint hwnd, nint dst, ref Point position, ref Size size,
+        nint source, ref Point offset, uint key, ref Blend blend, uint flags);
 }
 
 internal sealed class AgentHistoryWindow : Form

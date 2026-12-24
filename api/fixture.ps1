@@ -1,5 +1,5 @@
 # Local, disposable test window for the opt-in desktop tests.
-param([string]$Title, [string]$ScreenName, [switch]$Advanced, [switch]$Background)
+param([string]$Title, [string]$ScreenName, [switch]$Advanced, [switch]$Background, [switch]$Sequence)
 Add-Type -AssemblyName System.Windows.Forms
 if ($Background) {
     Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
@@ -75,9 +75,29 @@ if ($Advanced) {
     })
     $form.Controls.Add($canvas)
 }
+if ($Sequence) {
+    $form.ClientSize = New-Object Drawing.Size(420, 315)
+    $review = Add-TestControl Button DemoReview 190
+    $finish = Add-TestControl Button DemoFinish 225
+    $review.Enabled = $finish.Enabled = $false
+    $review.add_Click({
+        if ($status.Text -eq 'DemoSaved') {
+            $review.Enabled = $false
+            $status.Text = $status.AccessibleName = 'DemoReviewed'
+            $finish.Enabled = $true
+        }
+    })
+    $finish.add_Click({
+        if ($status.Text -eq 'DemoReviewed') {
+            $finish.Enabled = $false
+            $status.Text = $status.AccessibleName = 'DemoFinished'
+        }
+    })
+}
 $save.add_Click({
     if ($field.Text -eq 'demo value') {
         $status.Text = $status.AccessibleName = 'DemoSaved'
+        if ($Sequence) { $review.Enabled = $true }
         $save.Enabled = $false
     }
 })

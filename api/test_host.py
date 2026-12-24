@@ -1,5 +1,6 @@
 """Run against a private, short-lived Windows build. Desktop input requires explicit opt-in."""
 import asyncio
+import base64
 import ctypes
 import hashlib
 import json
@@ -52,7 +53,11 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         env["PSMODULEPATH"] = os.pathsep.join([str(cls.pwsh_modules), str(cls.custom_modules),
                                                os.getenv("PSModulePath") or str(native)])
         cls.ca = cls.home / "farnaut-127.0.0.1.pem"
-        host = subprocess.Popen([exe, "--console", "--terminal", "--tls"], cwd=cls.home, env=env)
+        # Exercise the same tray lifecycle as a normal desktop launch. Only the
+        # disposable profile opts in to showing action summaries.
+        Path(str(cls.config) + ".show-notes").touch()
+        host = subprocess.Popen([exe, "--terminal", "--tls"], cwd=cls.home, env=env)
+        cls.tray_pid = host.pid
         cls.addClassCleanup(host.wait, 10)
         cls.addClassCleanup(host.terminate)
         for _ in range(150):
@@ -92,8 +97,8 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.status_code, 200, result.text)
             return result.json()
 
-        idle = dict(ok=True, state="idle", activeTasks=0, sessionActive=False)
-        active = dict(ok=True, state="active", activeTasks=1, sessionActive=True)
+        idle = dict(ok=True, state="idle", activeTasks=0, sessionActive=False, showNotes=True)
+        active = dict(ok=True, state="active", activeTasks=1, sessionActive=True, showNotes=True)
         try:
             for route in ("agent/task", "shell/exec"):
                 denied = requests.post(self.base + route, headers=headers, timeout=5, verify=str(self.ca),
@@ -126,6 +131,45 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
             task("done")
             task("done", second)
 
+    @unittest.skipUnless(os.environ.get("FARNAUT_TEST_UI") == "1", "requires a visible desktop")
+    def test_tray_overlay(self):
+        u = ctypes.windll.user32
+        session = uuid.uuid4().hex * 2
+
+        def overlay():
+            handle = 0
+            while True:
+                handle = u.FindWindowExW(None, handle, None, "Farnaut agent notes")
+                if not handle:
+                    return None
+                pid = ctypes.c_ulong()
+                u.GetWindowThreadProcessId(handle, ctypes.byref(pid))
+                if pid.value == self.tray_pid and u.IsWindowVisible(handle):
+                    return handle
+
+        def note(text):
+            encoded = base64.b64encode(text.encode()).decode("ascii")
+            self.client.get(self.base + "window/list", headers={"X-Farnaut-Note": encoded}, timeout=5).raise_for_status()
+            time.sleep(.65)
+            hwnd = overlay()
+            self.assertTrue(hwnd)
+            self.assertNotEqual(hwnd, u.GetForegroundWindow())
+            self.assertTrue(u.GetWindowLongW(hwnd, -20) & 0x80000)  # WS_EX_LAYERED
+            return hwnd
+
+        self.assertTrue(self.post("agent/task", action="start", session=session).json()["showNotes"])
+        try:
+            hwnd = note("检查窗口状态")
+            self.assertEqual(note("已定位目标窗口，正在核对界面变化"), hwnd)
+            time.sleep(4.6)
+            self.assertIsNone(overlay())
+            note("浮窗测试完成")
+            time.sleep(1)
+        finally:
+            self.post("agent/task", action="done", session=session).raise_for_status()
+        time.sleep(.6)
+        self.assertIsNone(overlay())
+
     def test_agent_context(self):
         headers = {"X-Farnaut-Context": "1"}
         for route in ("agent/context", "agent/observe", "agent/wait", "screen/region/capture"):
@@ -134,7 +178,7 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("X-Farnaut-Context", denied.headers)
         state = self.client.get(self.base + "agent/context", timeout=5).json()["ctx"]
         self.assertLessEqual(len(state), 84)
-        self.assertRegex(state, r"^(app=[\w.-]+ hwnd=0x[A-F0-9]+ focus=\w+( dialog)?( admin)?|desktop=\w+)$")
+        self.assertRegex(state, r"^(app=[\w.-]+ hwnd=0x[A-F0-9]+ focus=\w+( dialog)?( admin)?( paused)?( local=(mouse|keys|both))?|desktop=\w+)$")
         self.assertEqual(self.client.get(self.base + "agent/observe?limit=41", timeout=5).status_code, 400)
         self.assertEqual(self.client.get(self.base + "agent/wait?control=x&stable=true", timeout=5).status_code, 400)
         self.assertEqual(self.post("input/click", target="@0").status_code, 409)
