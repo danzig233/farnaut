@@ -89,6 +89,7 @@ class ConcurrentHandoff(unittest.TestCase):
 class LocalSDK(Commands, unittest.TestCase):
     def setUp(self):
         self.change = Event()
+        self.animate = Event()
         self.requests = []
         class Fake(BaseHTTPRequestHandler):
             def log_message(self, *unused):
@@ -104,8 +105,9 @@ class LocalSDK(Commands, unittest.TestCase):
                                  "Image-Width", "Image-Height"], [-20, 0, 160, 90, 160, 90]):
                     handler.send_header("X-" + k, str(v))
                 handler.end_headers()
-                for i in range(250):
-                    data = b"\xff\xd8" + bytes([self.change.is_set()]) + b"\xff\xd9"
+                for i in range(750):
+                    value = 1 + i % 2 if self.animate.is_set() else int(self.change.is_set())
+                    data = b"\xff\xd8" + bytes([value]) + b"\xff\xd9"
                     try:
                         handler.wfile.write(f"--farnaut-frame\r\nContent-Type: image/jpeg\r\nContent-Length: 5\r\nX-Frame-Index: {i}\r\n\r\n".encode() + data + b"\r\n")
                     except OSError:
@@ -127,10 +129,11 @@ class LocalSDK(Commands, unittest.TestCase):
         out = self.home / "frame.jpg"
         self.assertFalse(self.cmd("frame", str(out), "--wait-change", "1")["changed"])
         self.assertFalse(out.exists())
-        from threading import Timer
-        Timer(1, self.change.set).start()
+        # Keep frames changing while the separate CLI process starts. A single
+        # timed change can happen before it requests its baseline on a busy PC.
+        self.animate.set()
         self.assertTrue(self.cmd("frame", str(out), "--wait-change", "4")["changed"])
-        self.assertEqual(out.read_bytes(), b"\xff\xd8\x01\xff\xd9")
+        self.assertIn(out.read_bytes(), (b"\xff\xd8\x01\xff\xd9", b"\xff\xd8\x02\xff\xd9"))
         self.assertEqual(len(self.requests), 1)
         self.assertIsNone(self.requests[0][1])
         self.assertIn("quality=50", self.requests[0][0])

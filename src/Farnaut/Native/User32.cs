@@ -12,6 +12,9 @@ public static class User32
     [DllImport("user32.dll")]
     public static extern nint GetWindow(nint hwnd, uint command);
 
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowEnabled(nint hwnd);
+
     // ━━ Constants ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     public const int SM_CXSCREEN = 0;
     public const int SM_CYSCREEN = 1;

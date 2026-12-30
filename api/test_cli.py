@@ -94,9 +94,11 @@ class CliTests(unittest.TestCase):
             client = farnaut.Client({"url": "https://test", "key": "test", "fingerprint": "abc"})
         key = client.headers["X-Farnaut-Task"]
         self.assertRegex(key, "^[a-f0-9]{64}$")
-        client.request = Mock()
-        client.perform(self.parser.parse_args(["task", "start"]))
+        client.request = Mock(return_value={"ok": True})
+        self.assertFalse(client.perform(self.parser.parse_args(["task", "start"]))["checkedInput"])
         client.request.assert_called_with("agent/task", {"action": "start", "session": key})
+        client.request.return_value = {"ok": True, "checkedInput": True}
+        self.assertTrue(client.task("status")["checkedInput"])
         client.session = "different observation baseline"
         client.task("done")
         client.request.assert_called_with("agent/task", {"action": "done", "session": key})
@@ -192,11 +194,47 @@ class CliTests(unittest.TestCase):
         self.client.request = Mock(side_effect=farnaut.requests.Timeout())
         result = self.client.perform(self.parser.parse_args(["click", "@400", "--verify", "saved"]))
         self.assertEqual(result["outcome"], "unknown")
-        self.client.request.assert_called_once_with("input/agent",
-            {"actions": [{"type": "click", "target": "@400"}], "verify": "saved"})
+        self.client.request.assert_called_once_with("input/checked",
+            {"actions": [{"type": "click", "target": "@400"}], "verify": "saved"}, timeout=45)
         self.client.request = Mock(return_value={"ok": True})
         result = self.client.perform(self.parser.parse_args(["keys", "ctrl+s", "--out", "missing.jpg"]))
         self.assertEqual(result["outcome"], "executed")
+
+    def test_checked_receipts(self):
+        self.client.request = Mock(return_value={"ok":True})
+        def run(text):
+            return self.client.perform(self.parser.parse_args(shlex.split(text)))
+        run("keys ctrl+s --hwnd 0x0011 --dialog --timeout 1.25")
+        self.client.request.assert_called_once_with("input/checked", dict(
+            actions=[dict(type="keys",combo=["ctrl","s"])], expectedHwnd="0x0011",dialog=True,timeoutMs=1250), timeout=45)
+        self.client.request.reset_mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"check.png"
+            self.client.request.return_value = dict(ok=False,executedCount=2,verified=False,outcome="executed",
+                afterCapture=dict(data=base64.b64encode(b"crop").decode(),format="png"))
+            result = run(f'batch "keys ctrl+a" "type value" --verify Saved --out \'{path}\' --region -80 24 60 35')
+            self.assertEqual(path.read_bytes(), b"crop")
+            self.assertEqual(result["executedCount"],2)
+            self.assertNotIn("data",result["afterCapture"])
+            self.assertFalse(result["verified"])
+            self.assertEqual(self.client.request.call_args.args[1]["region"],dict(x=-80,y=24,width=60,height=35))
+        self.client.request.reset_mock()
+        for args in ("--timeout 2","--verify Saved --timeout 16","--region 0 0 20 20",
+                     "--out file.png","--out file.png --region 0 0 20 20 --max-side 64",
+                     "--out bad.jpg --region 0 0 0 30","--out bad.jpg --dialog"):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                run("click @123 "+args)
+        self.client.request.assert_not_called()
+
+    def test_old_tray_never_replays_checked_input(self):
+        response = Mock(status_code=404, content=b"", headers={})
+        response.json.return_value = {}
+        self.client.http.request = Mock(return_value=response)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            self.client.perform(self.parser.parse_args(["keys", "ctrl+s", "--dialog"]))
+        self.assertEqual(json.loads(err.getvalue())["outcome"], "notExecuted")
+        self.client.http.request.assert_called_once()
 
     def test_private_view_options(self):
         self.client.request = Mock()

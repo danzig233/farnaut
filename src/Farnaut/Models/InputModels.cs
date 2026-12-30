@@ -15,8 +15,12 @@ public sealed record InputAction(
     string? Frame = null, int? Quality = null, int? MaxSide = null);
 
 public sealed record BatchRequest(InputAction[] Actions, int? CaptureAfterMs = null,
-    string? ExpectedHwnd = null, int Monitor = 0, int? Quality = null, int? MaxSide = null, string? Verify = null);
+    string? ExpectedHwnd = null, int Monitor = 0, int? Quality = null, int? MaxSide = null, string? Verify = null,
+    int? TimeoutMs = null, bool Dialog = false, CaptureArea? Region = null, string Format = "jpg");
+
+public sealed record InputVerification(string State, long ElapsedMs, object? Match = null);
 
 public sealed record BatchResponse(
     bool Ok, string ActionId, int ExecutedCount, int? FailedAtIndex = null,
-    string? Error = null, AfterCaptureResult? AfterCapture = null, string? Outcome = null, bool? Verified = null);
+    string? Error = null, AfterCaptureResult? AfterCapture = null, string? Outcome = null, bool? Verified = null,
+    InputVerification? Verification = null, WindowChange? WindowChange = null);

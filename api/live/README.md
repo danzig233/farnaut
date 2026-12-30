@@ -151,12 +151,14 @@ finally:
 
 ## 开发与验证
 
+从仓库根目录运行 `./install/Publish-Farnaut.ps1` 后，直接启动 `dist/win-x64/Farnaut.exe`。ARM64 使用 `-Runtime win-arm64` 和 `dist/win-arm64/Farnaut.exe`。每次构建都沿用对应架构的固定路径。发布包和校验清单放在 `dist/packages/`，旧版本和预览产物归入 `dist/history/`。
+
 从仓库根目录运行 `python -m unittest api.live.test_sdk api.live.test_turn api.live.test_actions api.live.test_probe -v`。本地回环测试需要 Playwright Chromium。手动调试 WebRTC 可运行 `python api/live/probe.py`。默认画面为合成面板。开发页面的 `--live` 会计费，纯语音观察默认启用麦克风。生产 CLI 始终关闭麦克风。
 
 Windows 端测试使用临时配对、独立端口、托盘启动和临时浮窗设置。真实桌面区域仅用于本地取图测试。设置 `FARNAUT_TEST_LIVE=1` 后才运行计费测试，发送合成面板，在独立窗口验证按钮。`test_live_owns_goal` 只下发一次自然语言目标，在模拟窗口中检查模型是否自行启动应用、点击播放、计时、提交和核验，主 Agent 不提供下一步指令。`test_live_notes_during_playback` 用模拟播放器与编辑器检查跨窗口操作，要求第一条记录在第 8 秒画面切换前写入，第二条在变化后写入。线上响应延迟会影响结果。
 
 ```powershell
-$env:FARNAUT_TEST_EXE = (Resolve-Path dist/live-preview/Farnaut.exe).Path
+$env:FARNAUT_TEST_EXE = (Resolve-Path dist/win-x64/Farnaut.exe).Path
 $env:FARNAUT_TEST_UI = "1"
 $env:FARNAUT_TEST_SCREEN = "1"
 python -m unittest api.live.test_sdk.TraySDK api.live.test_online.OnlineTest.test_local_sequence api.live.test_online.OnlineTest.test_local_input api.live.test_online.OnlineTest.test_local_shell_input -v

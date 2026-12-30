@@ -14,6 +14,8 @@ Use **Live (optional Beta)** when explicitly requested, or when repeated changes
 
 Keep one `FARNAUT_SESSION`. Run `farnaut task start` before working. Keep it active through waits and requests for help. Release feeds you started, run `farnaut task done` and check `sessionActive: false`.
 
+Check `checkedInput` once in the task response. If false or missing, omit `--verify`, `--dialog` and input `--region`. Use a separate observation, window check or screenshot. Update both the tray app and CLI to 0.8.1 or later for combined checks.
+
 ## Working directly
 
 1. Identify the target and one observable sign of success. For UI work, check the active `hwnd` with `farnaut observe`, or locate another window with `farnaut windows`.
@@ -36,8 +38,8 @@ Replace example regions with live physical bounds. For a nested crop, scale thum
 | Goal | Start with | Act and check |
 | --- | --- | --- |
 | Commands, files or persistent state | `shell`, `ls`, `put`, `get` | Query the resulting file or application state. |
-| Inactive window or changing focus | `observe --hwnd HANDLE` | Use its references alone. Omit input flags `--hwnd`, `--verify`, `--out`. Repeat the bound observation. |
-| Already active controls | `observe` or `observe --web` | Use returned references. Guard input with `--hwnd`. Optional `--verify` or `--out`. |
+| Inactive window or changing focus | `observe --hwnd HANDLE` | Use references from that window alone. Optional `--verify NAME`. Omit input flags `--hwnd`, `--dialog`, `--out`. |
+| Already active controls | `observe` or `observe --web` | Guard with `--hwnd`. Choose `--verify NAME` for a control change, `--dialog` for an expected popup or `--region` with `--out` for visible results. |
 | Shortcuts or ignored pointer messages | Confirm focus | Use `keys` or plain `type` with `--hwnd`. |
 | Custom drawing or precise positioning | Regional screenshot or `observe --visual` | Use image pixels with `--from FRAME --hwnd HANDLE`. |
 
@@ -55,14 +57,15 @@ farnaut observe --hwnd 0x00120304 --find 'Updated'
 
 Substitute live handles, references and coordinates. Match the reference to its returned operation. A `type` reference takes the entire replacement value directly. A `click` reference may invoke, select, toggle, expand or collapse. Check `checked`, `selected` or `expansion` first. Missing state means unknown.
 
-Quote each step. Put shared flags last. When a later control starts disabled, use the first three commands as a pattern. Fetch just the newly enabled reference. A distinctive new status in the intended window can verify a UI change.
+Quote each step. Put shared flags last. If Apply starts disabled, request its transition in the same call. Use the actual `verification.match.click` from the receipt in place of `@44` below.
 
 ```bash
-farnaut batch "type @41 'North'" "type @42 'West'" "click @43" --hwnd 0x00120304 --verify 'Apply'
-farnaut observe --find 'Apply'
+farnaut batch "type @41 'North'" "type @42 'West'" "click @43" --hwnd 0x00120304 --verify 'Apply' --timeout 2
 farnaut click @44 --hwnd 0x00120304 --verify 'Changes applied'
 farnaut batch "keys ctrl+a" "type 'New title'" --hwnd 0x00120304
 ```
+
+**Expected popup** — Use `farnaut click @45 --hwnd 0x00120304 --dialog --timeout 2` when authorized to inspect it. On success, `verification.match` gives the new `hwnd` and up to four named button references. Check the dialog and authorization before acting. Guard the next click with the new handle. Only direct, same-process owned windows qualify. If ownership is unclear or the list is insufficient, inspect `windows` and the intended target.
 
 **Within one window**, `--hwnd` cannot distinguish an editor from a chat box or terminal. Look for the intended control's `focused` state or a caret in a fresh crop. If unclear, explicitly focus the intended area and check again. A delay alone cannot confirm focus. Where Enter could send or execute text, verify the destination and authorization first.
 
@@ -73,7 +76,7 @@ Plain `type` inserts Unicode at the caret or replaces selected text. Some editor
 - Default to status alone. Apply session deltas (`added`, `changed[].after`, `removed`) to the previous view. Empty deltas apply only within scope. Reserve `--full` for a lost baseline. Filters and limits still apply. With `more: true`, narrow `--find` or raise `--limit` up to 40.
 - Use names, roles, groups and `--layout` for navigation. Labels can repeat, truncate or shift. Refresh stale references after changes or two minutes. If `--web` is empty, retry without it.
 - **An edit control's accessible name can stay blank after successful input.** Verify visible text with a fresh crop. For sensitive fields use a non-sensitive application response. Avoid retyping on uncertain evidence.
-- For exact text, names and amounts, check native pixels with a fresh regional PNG. Use regional OCR as supporting evidence. Input `--out` captures a whole monitor.
+- For exact text, names and amounts, check native pixels with a fresh regional PNG. Use regional OCR as supporting evidence. Attach a crop to the input itself with `farnaut type @51 "New title" --hwnd 0x00120304 --region 100 200 400 80 --out check.png`. Use physical desktop coordinates. PNG keeps native pixels. Without `--region`, `--out` captures a whole monitor as JPEG.
 
 ```bash
 farnaut observe --ocr --region 100 200 640 360
@@ -92,7 +95,9 @@ Pointer messages leave the system cursor in place. Scroll over the intended pane
 
 ## Verify and recover
 
-- `farnaut wait --control 'Ready' --timeout 5` and `--verify` match enabled foreground controls by name substring. An old label or different window can match. Check a distinctive change on the intended target.
+- `--verify NAME` checks one distinctive name substring in the same window before and after input. `verified: true` means a unique enabled match appeared or the same disabled control became enabled. An old enabled label, ambiguous match or incomplete scan leaves the effect unconfirmed. Use a crop for unreliable values. For an existing state, `farnaut wait --control 'Ready' --timeout 5` checks the current foreground.
+- `--timeout` for `--verify` or `--dialog` controls the post-input wait (0.1–15 seconds, default 5). If `verified: false`, inspect `verification.state` and any saved crop. After a timeout check for a delayed result before considering another input.
+- `windowChange` reports changes in foreground, focus or availability. Check `relation`, `hwnd` and `targetEnabled`. Separate focus-changing steps like Tab from plain typing. A batch can stop before sending keys to a different native control. Several fields may share a native handle, so confirm the destination visually when uncertain.
 - Use `--gone` for a previously observed match. `farnaut wait --stable` indicates brief structural stability. Even `--wait-close` can follow cancellation. Confirm persistent effects at the source.
 - For direct input check exit status, `ok` and `outcome`. On `notExecuted`, correct the precondition. Input success confirms dispatch. With `executed`, `unknown`, timeouts or disconnects, inspect effects before retrying or switching methods. Verification or capture can fail after success.
 - For interrupted batches inspect `executedCount` and zero-based `failedAtIndex`. Resume only outstanding steps. Avoid repeating uncertain submissions or toggles.

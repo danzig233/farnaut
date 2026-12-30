@@ -99,14 +99,14 @@ public sealed class InputInjectionService(ScreenCaptureService capture, Automati
             .Concat(codes.Reverse().Select(k => User32.CreateKeyInput(k, true))).ToArray());
     }
 
-    public async Task<nint> ExecuteAsync(InputAction a, string? expectedHwnd, Action dispatch, CancellationToken token)
+    public async Task<nint> ExecuteAsync(InputAction a, string? expectedHwnd, Action dispatch, CancellationToken token, Action checkFocus)
     {
         var start = System.Diagnostics.Stopwatch.GetTimestamp();
-        try { return await ExecuteCoreAsync(a, expectedHwnd, dispatch, token); }
+        try { return await ExecuteCoreAsync(a, expectedHwnd, dispatch, token, checkFocus); }
         finally { if (a.Type != "wait") metrics.Action.Record(start); }
     }
 
-    private async Task<nint> ExecuteCoreAsync(InputAction a, string? expectedHwnd, Action dispatch, CancellationToken token)
+    private async Task<nint> ExecuteCoreAsync(InputAction a, string? expectedHwnd, Action dispatch, CancellationToken token, Action checkFocus)
     {
         token.ThrowIfCancellationRequested();
         Desktop.CheckFocus(expectedHwnd);
@@ -126,7 +126,6 @@ public sealed class InputInjectionService(ScreenCaptureService capture, Automati
         }
         if (a.Type == "wait") { await Task.Delay(a.Ms ?? 100, token); return 0; }
         control.Mark(a.Type!);
-        dispatch();
         if (a.Type == "keys")
         {
             for (int i = 0; i < (a.Count ?? 1); i++)
@@ -135,10 +134,12 @@ public sealed class InputInjectionService(ScreenCaptureService capture, Automati
                 Desktop.CheckFocus(expectedHwnd);
                 Desktop.CheckFocus(a.ExpectedHwnd);
                 token.ThrowIfCancellationRequested();
+                checkFocus();
+                dispatch();
                 Keys(a.Combo!);
             }
         }
-        else if (a.UseClipboard) Paste(a.Text!);
+        else if (a.UseClipboard) Paste(a.Text!, () => { token.ThrowIfCancellationRequested(); checkFocus(); dispatch(); });
         else
         {
             foreach (var chunk in a.Text!.Chunk(128))
@@ -146,6 +147,8 @@ public sealed class InputInjectionService(ScreenCaptureService capture, Automati
                 token.ThrowIfCancellationRequested();
                 Desktop.CheckFocus(expectedHwnd);
                 Desktop.CheckFocus(a.ExpectedHwnd);
+                checkFocus();
+                dispatch();
                 Send(chunk.SelectMany(c => new[] { User32.CreateUnicodeKeyInput(c, false),
                     User32.CreateUnicodeKeyInput(c, true) }).ToArray());
             }
@@ -153,7 +156,7 @@ public sealed class InputInjectionService(ScreenCaptureService capture, Automati
         return 0;
     }
 
-    private static void Paste(string text)
+    private static void Paste(string text, Action beforePaste)
     {
         // WinForms clipboard calls require STA. Avoid replacing copied files or images.
         Exception? failure = null;
@@ -166,7 +169,7 @@ public sealed class InputInjectionService(ScreenCaptureService capture, Automati
                     throw new InvalidOperationException("Clipboard contains non-text data. Use direct Unicode input.");
                 Clipboard.SetText(text);
                 var sequence = User32.GetClipboardSequenceNumber();
-                try { Keys(["ctrl", "v"]); Thread.Sleep(200); }
+                try { beforePaste(); Keys(["ctrl", "v"]); Thread.Sleep(200); }
                 finally
                 {
                     if (sequence == User32.GetClipboardSequenceNumber())
@@ -184,16 +187,23 @@ public sealed class InputInjectionService(ScreenCaptureService capture, Automati
         if (failure != null) throw new InvalidOperationException(failure.Message, failure);
     }
 
-    public AfterCaptureResult? CaptureAfter(int? ms, int monitor, int? quality, int? maxSide, CancellationToken token)
+    public AfterCaptureResult? CaptureAfter(BatchRequest req, CancellationToken token, Action checkWindow)
     {
-        if (ms == null) return null;
-        Pause(ms.Value, token);
-        var display = Desktop.Display(monitor);
-        var shot = capture.Snapshot(display, display, "jpg", quality, maxSide)
+        if (req.CaptureAfterMs == null) return null;
+        Pause(req.CaptureAfterMs.Value, token);
+        checkWindow();
+        var (display, bounds) = CaptureBounds(req);
+        var shot = capture.Snapshot(display, bounds, req.Format, req.Quality, req.MaxSide)
             ?? throw new InvalidOperationException("Capture failed after input. Verify before retrying.");
-        return new("jpg", Convert.ToBase64String(shot.Bytes), display.X, display.Y, shot.Size.Width,
-            shot.Size.Height, display.Width, display.Height, shot.Frame);
+        checkWindow();
+        return new(req.Format, Convert.ToBase64String(shot.Bytes), bounds.X, bounds.Y, shot.Size.Width,
+            shot.Size.Height, bounds.Width, bounds.Height, shot.Frame);
     }
+
+    internal static (DisplayInfo Monitor, DisplayInfo Bounds) CaptureBounds(BatchRequest req) =>
+        (req.Region ?? new CaptureArea(req.Monitor, null, null, null, null))
+            .Resolve(Desktop.Displays(), req.Region != null)
+        ?? throw new ArgumentException("Capture area must fit within one display.");
 
     private static ushort MapVirtualKey(string name) => name?.Trim().ToUpperInvariant() switch
     {

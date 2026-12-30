@@ -108,23 +108,41 @@ class OnlineTest(unittest.TestCase):
                 app.shutdown()
                 thread.join()
 
-    @unittest.skipUnless(os.getenv("FARNAUT_TEST_UI") == "1" and os.getenv("FARNAUT_TEST_SCREEN") == "1",
-                         "private foreground test window and local capture")
-    def test_local_placement(self):
+    def private_stream(self, client, x, y, width, height):
+        # Layout and placement can outlive one frame. Keep the actual local tray
+        # stream running throughout the operation, with no model or upload.
         from farnaut_live.__main__ import Capture
-        from farnaut_live.turn import Turn
         from api.test_host import HostTests
-        client, hwnd = self.fixture(foreground=True)
-        # Starting PowerShell can take longer than one frame's freshness limit.
-        # Keep the real tray stream current throughout placement, without a model.
         reader = type(client)(dict(url=client.base, key=HostTests.client.headers["X-Api-Key"], fingerprint=""))
         reader.ca = str(HostTests.ca)
         self.addCleanup(reader.http.close)
-        capture = Capture(dict(shareable=True, targets=[], route="screen/region/stream", seconds=30,
-                               params=dict(x=40, y=60, width=1100, height=600, maxSide=320, fps=3)))
+        class LocalCapture(Capture):
+            receiver = None
+
+            def capture(self, client):
+                self.receiver = threading.current_thread()
+                super().capture(client)
+
+            def stop_feed(self):
+                # Let the reader close its HTTP response before tearing down the tray.
+                self.stop()
+                if self.receiver:
+                    self.receiver.join(timeout=6)
+
+        capture = LocalCapture(dict(shareable=True, targets=[], route="screen/region/stream", seconds=30,
+                               params=dict(x=x, y=y, width=width, height=height, maxSide=320, fps=3)))
         self.addCleanup(capture.close)
+        self.addCleanup(capture.stop_feed)
         with patch("farnaut_live.__main__.paired", return_value=reader):
             capture.start()
+        return capture
+
+    @unittest.skipUnless(os.getenv("FARNAUT_TEST_UI") == "1" and os.getenv("FARNAUT_TEST_SCREEN") == "1",
+                         "private foreground test window and local capture")
+    def test_local_placement(self):
+        from farnaut_live.turn import Turn
+        client, hwnd = self.fixture(foreground=True)
+        capture = self.private_stream(client, 40, 60, 1100, 600)
         turn = Turn(capture,False,{},lambda:client,["windows","arrange"],hwnd)
         turn.windows.bind(client)
         result = turn.run_window(dict(operation="right",id=1,call_id="a"),capture.fresh)
@@ -139,10 +157,14 @@ class OnlineTest(unittest.TestCase):
         client, hwnd = self.fixture(foreground=True)
         window = next(w for w in client.request("window/list")["windows"] if w["hwnd"] == hwnd)
         self.assertTrue(window["isActive"])
-        capture = Capture({"shareable": True})
-        capture.region = [window["rect"][k] for k in ("x", "y", "w", "h")]
-        capture.last = time.monotonic()
-        capture.deadline = capture.last + 30
+        region = [window["rect"][k] for k in ("x", "y", "w", "h")]
+        if os.getenv("FARNAUT_TEST_SCREEN") == "1":
+            capture = self.private_stream(client, *region)
+        else:
+            capture = Capture({"shareable": True})
+            capture.region = region
+            capture.last = time.monotonic()
+            capture.deadline = capture.last + 30
 
         def model(capture, instruction):
             turn = capture.turn
@@ -154,6 +176,11 @@ class OnlineTest(unittest.TestCase):
                 return {"ok":False}
             steps = [dict(type="keys", combo="ctrl+a"), dict(type="type", text="demo value")]
             for i, batch in enumerate([steps, [dict(type="click", x=80, y=65)]]):
+                if i and os.getenv("FARNAUT_TEST_SCREEN") == "1":
+                    # Keyboard dispatch can finish before WinForms enables the button.
+                    ready = turn.run_window(dict(call_id="ready", operation="layout", id=0), capture.fresh)
+                    self.assertTrue(any(c["name"] == "DemoSave" and c["enabled"]
+                                        for c in ready.get("controls", [])), ready)
                 result = turn.run_input(dict(call_id=str(i), size=[220, 176], steps=batch), capture.fresh)
                 if result["status"] != "completed":
                     return {"ok": False}
@@ -162,8 +189,12 @@ class OnlineTest(unittest.TestCase):
         with patch("farnaut_live.__main__.paired", return_value=client), patch("farnaut_live.delegate.delegate", model):
             result = capture.execute("Fill and save", allow=["pointer", "keyboard", "windows", "layout"], hwnd=hwnd)
         self.assertTrue(result["ok"], result)
-        self.assertTrue(client.request("agent/wait", params={"control":"DemoSaved", "timeoutMs":2000})["controls"])
         self.assertEqual(len(result["input"]), 2)
+        if os.getenv("FARNAUT_TEST_SCREEN") == "1":
+            capture.stop_feed()
+        saved = client.request("agent/observe/window", {"hwnd": hwnd})
+        self.assertTrue(any(c["name"] == "DemoSaved" and c["enabled"] for c in saved["controls"]),
+                        (region, [(c["name"], c["enabled"]) for c in saved["controls"]]))
 
     @unittest.skipUnless(os.getenv("FARNAUT_TEST_UI") == "1", "private Windows host")
     def test_local_shell_input(self):

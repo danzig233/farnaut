@@ -55,6 +55,14 @@ internal static class TerminalEndpoint
         {
             var first = await Task.WhenAny(exited, input, output);
             await first;
+            if (first == output)
+            {
+                // ConPTY may report EOF before the process exit callback runs.
+                // Give the exit code a chance to arrive, still honoring disconnects.
+                stop.CancelAfter(TimeSpan.FromSeconds(2));
+                first = await Task.WhenAny(exited, input);
+                await first;
+            }
             if (first == exited)
             {
                 // Finish delivering VT output before reporting the shell's exit code.
@@ -64,6 +72,10 @@ internal static class TerminalEndpoint
                 var result = JsonSerializer.SerializeToUtf8Bytes(new { exitCode = terminal.Process.ExitCode });
                 await socket.SendAsync(result, WebSocketMessageType.Text, true, stop.Token);
                 await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Shell exited", stop.Token);
+                // Canceling a pending receive aborts the socket and can discard the
+                // last frames. Give the peer time to acknowledge the close first.
+                stop.CancelAfter(TimeSpan.FromSeconds(2));
+                await input;
             }
             else if (socket.State == WebSocketState.CloseReceived)
             {

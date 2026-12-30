@@ -83,6 +83,7 @@ internal sealed class AgentTasks
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ShowNotes)
     {
         public bool Ok => true;
+        public bool CheckedInput => true;
         public string State => ActiveTasks > 0 ? "active" : "idle";
     }
 }

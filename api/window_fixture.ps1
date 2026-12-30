@@ -49,6 +49,10 @@ $move = Add-Item $editor Button Reposition 148
 $move.add_Click({ $editor.Top += 60 })
 $mini = Add-Item $editor Button MinimizeEditor 190
 $mini.add_Click({ $editor.WindowState = 'Minimized' })
+$mini.Width = 184
+$other = Add-Item $editor Button ShowBoard 190
+$other.SetBounds(210,190,182,30)
+$other.add_Click({ $board.Activate() })
 $status = Add-Item $board Label Ready 12
 $panel = New-Object DragSurface
 $panel.SetBounds(12,48,380,170)

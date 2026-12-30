@@ -18,6 +18,22 @@ internal static class DesktopContext
 
     internal static bool IsDialog(nint hwnd) => ClassName(hwnd) == "#32770" || User32.GetWindow(hwnd, 4) != 0;
 
+    internal static (nint Handle, string Kind) ReadFocus(uint thread)
+    {
+        var info = new User32.GUITHREADINFO { cbSize = Marshal.SizeOf<User32.GUITHREADINFO>() };
+        if (thread == 0 || !User32.GetGUIThreadInfo(thread, ref info)) return (0, "unknown");
+        return (info.focus, ClassName(info.focus) switch
+        {
+            _ when (info.flags & 0x1c) != 0 => "menu",
+            _ when info.focus == 0 => "none",
+            var c when c.Contains("edit") || info.caret != 0 => "edit",
+            var c when c.Contains("button") => "button",
+            var c when c.Contains("list") => "list",
+            var c when c.Contains("combobox") => "combo",
+            _ => "other"
+        });
+    }
+
     public static string Read(DesktopControl control)
     {
         var hwnd = User32.GetForegroundWindow();
@@ -33,19 +49,7 @@ internal static class DesktopContext
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception) { }
 
-        var info = new User32.GUITHREADINFO { cbSize = Marshal.SizeOf<User32.GUITHREADINFO>() };
-        var available = User32.GetGUIThreadInfo(thread, ref info);
-        var focus = ClassName(info.focus) switch
-        {
-            _ when !available => "unknown",
-            _ when (info.flags & 0x1c) != 0 => "menu",
-            _ when info.focus == 0 => "none",
-            var c when c.Contains("edit") || info.caret != 0 => "edit",
-            var c when c.Contains("button") => "button",
-            var c when c.Contains("list") => "list",
-            var c when c.Contains("combobox") => "combo",
-            _ => "other"
-        };
+        var focus = ReadFocus(thread).Kind;
         var dialog = IsDialog(hwnd) ? " dialog" : "";
         if (User32.GetForegroundWindow() != hwnd) return "desktop=changing";
         var suffix = $" hwnd=0x{hwnd:X8} focus={focus}{dialog}{(Program.Elevated ? " admin" : "")}" +

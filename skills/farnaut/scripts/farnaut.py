@@ -48,11 +48,17 @@ def parser_for(batch=False):
     def capture_options(p):
         if not batch:
             compression_options(p)
-            p.add_argument("--out", metavar="JPG", help="save a screenshot after the action")
+            p.add_argument("--out", metavar="FILE", help="save an after-action JPEG, or a regional PNG")
             p.add_argument("--after", type=int, default=200, metavar="MS", help="delay before --out (default 200)")
-            p.add_argument("--monitor", type=int, default=0, help="monitor index for --out")
+            area = p.add_mutually_exclusive_group()
+            area.add_argument("--monitor", type=int, help="monitor index for --out (default 0)")
+            area.add_argument("--region", type=int, nargs=4, metavar=("X","Y","W","H"),
+                              help="capture only these physical pixels with --out")
             p.add_argument("--hwnd", help="stop if this window isn't in front")
-            p.add_argument("--verify", metavar="NAME", help="after input, wait up to 5s for an enabled control or status")
+            check = p.add_mutually_exclusive_group()
+            check.add_argument("--verify", metavar="NAME", help="verify a unique match appeared enabled or became enabled")
+            check.add_argument("--dialog", action="store_true", help="wait for a new owned dialog and return up to four buttons")
+            p.add_argument("--timeout", type=float, metavar="SECONDS", help="wait 0.1..15 seconds for --verify or --dialog (default 5)")
 
     if not batch:
         command("connect", "Pair once using Copy connection code in the Windows tray")
@@ -205,7 +211,7 @@ def compression(opts, video=False):
 
 def input_data(opts):
     data = {k: v for k, v in vars(opts).items() if k not in
-            ("action", "note", "out", "after", "monitor", "hwnd", "steps", "verify") and v is not None}
+            ("action", "note", "out", "after", "monitor", "hwnd", "steps", "verify", "region", "dialog", "timeout") and v is not None}
     if opts.action == "batch":
         parser = parser_for(batch=True)
         data["actions"] = []
@@ -242,12 +248,27 @@ def input_data(opts):
         raise ValueError("Provide a frame ID and image coordinates.")
     if hasattr(opts, "out"):
         settings = compression(opts)
+        if opts.timeout is not None and (not (opts.verify or opts.dialog) or not .1 <= opts.timeout <= 15):
+            raise ValueError("Use --timeout 0.1..15 with --verify or --dialog.")
+        if opts.dialog and opts.out:
+            raise ValueError("Use --dialog without --out. Inspect the new window separately.")
         if opts.out:
-            if Path(opts.out).suffix.lower() not in (".jpg", ".jpeg"):
-                raise ValueError("Use --out FILE.jpg for an after-action screenshot.")
-            data.update(captureAfterMs=opts.after, monitor=opts.monitor)
-        elif settings:
-            raise ValueError("Use --quality and --max-side with --out for input actions.")
+            ext = Path(opts.out).suffix.lower()
+            if ext == ".png" and opts.region and not settings:
+                data["format"] = "png"
+            elif ext not in (".jpg", ".jpeg"):
+                raise ValueError("Use a JPEG or a regional PNG without --quality or --max-side.")
+            if not 0 <= opts.after <= 5000:
+                raise ValueError("Use --after 0..5000 ms.")
+            data["captureAfterMs"] = opts.after
+            if opts.region:
+                if min(opts.region[2:]) <= 0:
+                    raise ValueError("Use positive region dimensions.")
+                data["region"] = dict(zip(("x","y","width","height"),opts.region))
+            else:
+                data["monitor"] = opts.monitor or 0
+        elif settings or opts.region or opts.monitor is not None:
+            raise ValueError("Capture options require --out for input actions.")
     if getattr(opts, "hwnd", None):
         data["expectedHwnd"] = opts.hwnd
     if getattr(opts, "verify", None) is not None and not opts.verify.strip():
@@ -346,7 +367,9 @@ class Client:
     def task(self, action, session=None):
         """Keep the Windows tray active across calls, including time spent reasoning."""
         key = self._task_id(self.task_session if session is None else session)
-        return self.request("agent/task", {"action": action, "session": key})
+        result = self.request("agent/task", {"action": action, "session": key})
+        result.setdefault("checkedInput", False)  # Older trays omit this capability.
+        return result
 
     def _delta(self, state, session):
         # No titles, values or history on disk. Each conversation has an independent baseline.
@@ -404,6 +427,8 @@ class Client:
                 error = response.json()
             except ValueError:
                 error = {"error": response.reason}
+            if path == "input/checked" and response.status_code == 404:
+                error.update(error="Update the Windows tray client for checked input. Nothing sent.", outcome="notExecuted")
             if path.startswith("input/"):
                 error.setdefault("outcome", "unknown" if response.status_code >= 500 else "notExecuted")
             if path == "agent/observe" and response.status_code in (409, 504) and (
@@ -564,27 +589,35 @@ class Client:
         if action in (*INPUTS, "batch"):
             data = input_data(opts)
             mouse = ("move", "click", "scroll", "drag")
-            if action in mouse or "target" in data or (opts.verify and action != "batch"):
-                capture = {k: data.pop(k) for k in ("captureAfterMs", "monitor", "quality", "maxSide") if k in data}
+            checked = bool(opts.verify or opts.dialog or opts.region)
+            if action in mouse or "target" in data or (checked and action != "batch"):
+                capture = {k: data.pop(k) for k in ("captureAfterMs", "monitor", "quality", "maxSide", "format", "region", "expectedHwnd") if k in data}
                 data = {"actions": [{"type": action, **data}], **capture}
             if opts.verify:
                 data["verify"] = opts.verify
+            if opts.dialog:
+                data["dialog"] = True
+            if opts.timeout is not None:
+                data["timeoutMs"] = round(opts.timeout * 1000)
             route = "agent" if opts.verify or any("frame" in a or "target" in a for a in data.get("actions", [])) else action
             # A pre-0.5 host must never fall back to moving the user's physical cursor.
             if any(a["type"] in mouse and "target" not in a for a in data.get("actions", [])):
                 route = "pointer"
             try:
-                result = self.request("input/" + route, data)
+                # Never retry through an older endpoint that silently ignores checks or crop bounds.
+                result = (self.request("input/checked", data, timeout=45) if checked else
+                          self.request("input/" + route, data))
             except (requests.RequestException, ValueError):
                 return {"ok": False, "outcome": "unknown", "error": "Input response lost. Check state before retrying."}
-            if opts.out and result["ok"]:
+            if opts.out and (result["ok"] or result.get("afterCapture")):
                 capture = result.get("afterCapture")
                 try:
                     if not capture:
                         raise ValueError()
                     Path(opts.out).write_bytes(base64.b64decode(capture.pop("data"), validate=True))
                 except (OSError, KeyError, ValueError):
-                    return {"ok": False, "outcome": "executed", "error": "Input succeeded. Screenshot unavailable."}
+                    return {**result, "ok": False, "outcome": "executed",
+                            "error": "Input sent. Screenshot unavailable. Inspect before retrying."}
                 capture["saved_to"] = opts.out
             return result
         data = {"rootId": opts.root, "path": opts.path}

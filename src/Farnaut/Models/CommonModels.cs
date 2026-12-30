@@ -9,7 +9,10 @@ public sealed record ApiError(string Error, bool Ok = false);
 public sealed record ApiOkWithCapture(
     bool Ok,
     string ActionId,
-    AfterCaptureResult? AfterCapture = null);
+    AfterCaptureResult? AfterCapture = null, WindowChange? WindowChange = null);
+
+public sealed record WindowChange(string From, string Hwnd, string Relation, bool? TargetEnabled,
+    bool Dialog, string Focus, bool FocusChanged);
 
 public sealed record AfterCaptureResult(string Format, string Data, int X, int Y, int Width, int Height,
     int DesktopWidth, int DesktopHeight, string Frame);

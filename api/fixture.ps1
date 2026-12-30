@@ -59,6 +59,14 @@ if ($Advanced) {
         [void]$confirm.ShowDialog($form)
         $confirm.Dispose()
     })
+    $later = Add-TestControl Button DemoLater 440
+    $timer = New-Object Windows.Forms.Timer
+    $timer.Interval = 600
+    $timer.add_Tick({
+        $timer.Stop()
+        $status.Text = $status.AccessibleName = "DelayedReceipt"
+    })
+    $later.add_Click({ $timer.Start() })
     $canvas = New-Object Windows.Forms.Panel
     $canvas.SetBounds(10, 280, 680, 150)
     $canvas.BackColor = [Drawing.Color]::White

@@ -97,8 +97,8 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.status_code, 200, result.text)
             return result.json()
 
-        idle = dict(ok=True, state="idle", activeTasks=0, sessionActive=False, showNotes=True)
-        active = dict(ok=True, state="active", activeTasks=1, sessionActive=True, showNotes=True)
+        idle = dict(ok=True, state="idle", activeTasks=0, sessionActive=False, showNotes=True, checkedInput=True)
+        active = dict(ok=True, state="active", activeTasks=1, sessionActive=True, showNotes=True, checkedInput=True)
         try:
             for route in ("agent/task", "shell/exec"):
                 denied = requests.post(self.base + route, headers=headers, timeout=5, verify=str(self.ca),
@@ -360,7 +360,9 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(next(w for w in windows() if w["title"] == title)["isActive"], "after field")
         save = dict(type="click", target=observe()["DemoSave"]["click"])
         self.assertEqual(self.post("input/agent", actions=[save], verify="DemoSaved").status_code, 400)
-        self.assertTrue(self.post("input/agent", actions=[save]).json()["ok"])
+        checked = self.post("input/checked", actions=[save], verify="DemoSaved").json()
+        self.assertTrue(checked["ok"],checked)
+        self.assertEqual(checked["verification"]["state"],"appeared")
         for _ in range(12):
             if "DemoSaved" in observe():
                 break
@@ -443,6 +445,8 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
                     break
                 output.extend(frame)
             self.assertIn(b"RESULT_retained", output)
+            await asyncio.wait_for(ws.wait_closed(), 5)
+            self.assertEqual(ws.close_code, 1000)
 
     def test_inputs_are_checked_before_execution(self):
         for path, payload in [
@@ -620,10 +624,41 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(updates["delta"])
                 self.assertTrue(any(im["kind"] == "change" for im in updates["images"]))
                 self.assertEqual(self.post("input/click", target=items["DemoChoice"]["click"]).status_code, 409)
-                self.assertTrue(run("type", items["DemoField"]["type"], "demo value", "--hwnd", hwnd)["ok"])
+                ambiguous = run("batch", "pause 1", "--verify", "Demo", "--hwnd", hwnd)
+                self.assertEqual(ambiguous["verification"]["state"], "ambiguous", ambiguous)
+                self.assertFalse(ambiguous["verified"])
+                # A previous label cannot verify new work. Even a failed check keeps its local crop.
+                shot = self.home / "receipt.png"
+                crop = ["--region", str(x + 30), str(y + 40), "100", "25"]
+                run("screenshot", str(shot), *crop)
+                before = shot.read_bytes()
+                checked = run("type", items["DemoField"]["type"], "temporary", "--hwnd", hwnd,
+                              "--verify", "Pending", "--out", str(shot), *crop)
+                self.assertEqual(checked["verification"]["state"],"alreadyPresent",checked)
+                self.assertFalse(checked["ok"])
+                self.assertEqual(checked["outcome"],"executed")
+                self.assertEqual(checked["afterCapture"]["width"],100)
+                self.assertTrue(checked["afterCapture"]["frame"])
+                self.assertTrue(shot.read_bytes().startswith(b"\x89PNG"))
+                self.assertNotEqual(before, shot.read_bytes())
+                calls = []
+                def count(req, *args, **kwargs):
+                    calls.append(req.url)
+                controller.http.hooks["response"].append(count)
+                try:
+                    receipt = run("batch", "type "+items["DemoField"]["type"]+" 'demo value'", "pause 1",
+                                  "--hwnd", hwnd, "--verify", "DemoSave", "--timeout", "2")
+                finally:
+                    controller.http.hooks["response"].remove(count)
+                self.assertEqual(len(calls),1)
+                self.assertEqual(receipt["verification"]["state"],"enabled",receipt)
+                self.assertTrue(receipt["verified"])
+                self.assertEqual(receipt["executedCount"],2)
+                self.assertNotIn("afterCapture",receipt)
                 diff = run("observe")
                 enabled = next(c["after"] for c in diff["changed"] if c["after"]["name"] == "DemoSave")
                 self.assertTrue(enabled["enabled"])
+                self.assertEqual(enabled["click"],receipt["verification"]["match"]["click"])
                 saved = run("click", enabled["click"], "--hwnd", hwnd, "--verify", "DemoSaved")
                 self.assertTrue(saved["verified"])
                 self.assertTrue(run("wait", "--control", "Pending", "--gone")["gone"])
@@ -634,6 +669,31 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(run("observe", "--web")["controls"], [])
                 full = run("observe", "--full")
                 self.assertIn("controls", full)
+                delayed = run("click", items["DemoLater"]["click"], "--verify", "DelayedReceipt",
+                              "--timeout", "0.15", "--hwnd",hwnd)
+                self.assertEqual(delayed["outcome"],"executed",delayed)
+                self.assertEqual(delayed["verification"]["state"],"timeout")
+                self.assertTrue(run("wait","--control","DelayedReceipt","--timeout","3")["controls"])
+                notice = run("click",items["DemoConfirm"]["click"],"--dialog","--timeout","3","--hwnd",hwnd)
+                self.assertTrue(notice["verified"],notice)
+                change = notice["windowChange"]
+                self.assertEqual(change["from"],hwnd)
+                self.assertEqual(change["relation"],"owned")
+                self.assertFalse(change["targetEnabled"])
+                popup = notice["verification"]["match"]
+                self.assertEqual(popup["hwnd"],change["hwnd"])
+                self.assertLessEqual(len(popup["controls"]),4)
+                dismiss = next(b["click"] for b in popup["controls"] if b["name"]=="DemoDismiss")
+                back = run("click",dismiss,"--hwnd",popup["hwnd"],"--wait-close")
+                self.assertTrue(back["ok"],back)
+                self.assertEqual(back["windowChange"]["hwnd"],hwnd)
+                self.assertEqual(back["windowChange"]["relation"],"returnedToOwner")
+                guarded = run("batch","keys tab","pause 200","type SHOULD_NOT_BE_SENT","--hwnd",hwnd)
+                self.assertFalse(guarded["ok"],guarded)
+                self.assertEqual(guarded["failedAtIndex"],2)
+                self.assertEqual(guarded["executedCount"],2)
+                self.assertTrue(guarded["windowChange"]["focusChanged"])
+                self.assertEqual(guarded["windowChange"]["relation"],"same")
                 result = self.post("input/agent", actions=[
                     dict(type="click", target=items["DemoConfirm"]["click"]), dict(type="wait", ms=350),
                     dict(type="click", target=items["DemoClose"]["click"])], expectedHwnd=hwnd).json()
@@ -655,11 +715,13 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
                 y0 = str(y + rect["h"]*3//4)
                 panel = run("screenshot", str(self.home / "panel.jpg"), "--region",
                             str(int(x0)-100), str(int(y0)-40), "200", "80", "--max-side", "100")
-                self.assertTrue(run("click", "50", "20", "--from", panel["frame"],
-                                    "--hwnd", hwnd, "--verify", "UpLeft")["ok"])
-                self.assertTrue(run("scroll", "-2", x0, y0, "--hwnd", hwnd, "--verify", "Wheel-240")["ok"])
-                self.assertTrue(run("drag", x0, y0, str(int(x0)+30), y0, "--button", "right",
-                                    "--hwnd", hwnd, "--verify", "UpRight")["ok"])
+                for event, args in [
+                    ("UpLeft", ["click", "50", "20", "--from", panel["frame"]]),
+                    ("Wheel-240", ["scroll", "-2", x0, y0]),
+                    ("UpRight", ["drag", x0, y0, str(int(x0) + 30), y0, "--button", "right"]),
+                ]:
+                    result = run(*args, "--hwnd", hwnd, "--verify", event)
+                    self.assertTrue(result["ok"], (event, result))
                 self.assertGreater(run("stats")["action"]["count"], 0)
                 # Explicit opt-in for optional Windows OCR language packs.
                 if os.getenv("FARNAUT_TEST_OCR") == "1":
@@ -689,6 +751,42 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 if fixture.poll() is None:
                     fixture.terminate()
+
+    @unittest.skipUnless(os.getenv("FARNAUT_TEST_UI") == "1", "opens a disposable WPF window")
+    def test_wpf_verification(self):
+        title = uuid.uuid4().hex
+        proc = subprocess.Popen(["powershell.exe", "-NoProfile", "-STA", "-File",
+            str(Path(__file__).with_name("wpf_fixture.ps1")), title], creationflags=subprocess.CREATE_NEW_CONSOLE)
+        self.addCleanup(proc.wait, 10)
+        self.addCleanup(proc.terminate)
+        for i in range(120):
+            row = next((w for w in self.client.get(self.base + "window/list", timeout=5).json()["windows"]
+                        if w["pid"] == proc.pid and w["title"] == title), None)
+            if row and row["isActive"]:
+                break
+            if row and i % 15 == 14:
+                self.post("window/focus", hwnd=row["hwnd"])
+            time.sleep(.1)
+        else:
+            self.fail("WPF test window did not gain focus")
+        hwnd = row["hwnd"]
+        view = self.client.get(self.base + "agent/observe", timeout=6).json()
+        self.assertEqual(view["hwnd"], hwnd)
+        field = next(c["type"] for c in view["controls"] if c["name"] == "Forecast")
+        self.assertTrue(any(c["role"] == "Button" and c["name"] == "Preview" and not c["enabled"]
+                            for c in view["controls"]))
+        duplicates = self.post("input/checked", expectedHwnd=hwnd, verify="Repeated",
+                               actions=[dict(type="wait", ms=1)]).json()
+        self.assertEqual(duplicates["verification"]["state"], "ambiguous", duplicates)
+        enabled = self.post("input/checked", expectedHwnd=hwnd, verify="Preview",
+                            actions=[dict(type="type", target=field, text="Aurora")]).json()
+        self.assertEqual(enabled["verification"]["state"], "enabled", enabled)
+        preview = enabled["verification"]["match"]["click"]
+        response = self.post("input/checked", expectedHwnd=hwnd, dialog=True,
+                             actions=[dict(type="click", target=preview)]).json()
+        self.assertTrue(response["verified"], response)
+        self.assertEqual(response["windowChange"]["relation"], "owned")
+        self.assertTrue(response["verification"]["match"]["controls"])
 
     @unittest.skipUnless(os.getenv("FARNAUT_TEST_UI") == "1", "opens two disposable windows")
     def test_window_workflow(self):
@@ -738,6 +836,16 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(saved["ok"], saved)
         self.assertEqual(log.read_text().splitlines(), ["Saved Orbit True"])
         window("Board", isActive=True)
+        focus("Editor")
+        # Same executable, independent windows. A foreground switch is not an owned dialog.
+        view = self.client.get(self.base + "agent/observe", params={"find": "ShowBoard"}, timeout=5).json()
+        switched = self.post("input/checked", expectedHwnd=h, dialog=True, timeoutMs=1500,
+                             actions=[dict(type="click", target=view["controls"][0]["click"])]).json()
+        self.assertFalse(switched["verified"], switched)
+        self.assertEqual(switched["verification"]["state"], "targetChanged")
+        self.assertIsNone(switched["verification"].get("match"))
+        self.assertEqual(switched["windowChange"]["hwnd"], board["hwnd"])
+        self.assertEqual(switched["windowChange"]["relation"], "unknown")
         focus("Editor")
         click(h, "Reposition")
         self.assertNotEqual(window("Editor")["rect"]["y"], editor["rect"]["y"])

@@ -101,7 +101,7 @@ public sealed class AutomationService(WindowManagementService windows) : IDispos
     }
 
     private static Snapshot Scan(string? find, int limit, CancellationToken token, Target? target = null,
-        bool web = false, nint? pinned = null)
+        bool web = false, nint? pinned = null, bool verifying = false)
     {
         var window = WindowStamp.Read(pinned);
         if (!Environment.UserInteractive || window.Handle == 0) throw new InvalidOperationException("No foreground desktop.");
@@ -114,7 +114,7 @@ public sealed class AutomationService(WindowManagementService windows) : IDispos
         int visited = 0;
         bool partial = false;
 
-        bool Visit(AutomationElement parent, int depth, bool inDocument, string? group)
+        bool Visit(AutomationElement parent, int depth, bool inDocument, string? group, string? buttonName = null)
         {
             if (depth > 32) { partial = true; return true; }
             for (var e = walker.GetFirstChild(parent, cache); e != null; e = walker.GetNextSibling(e, cache))
@@ -126,6 +126,10 @@ public sealed class AutomationService(WindowManagementService windows) : IDispos
                 // Explorer can omit ControlType on a container. Keep walking its children.
                 var role = cur.ControlType?.ProgrammaticName?.Split('.').Last() ?? "Custom";
                 var document = inDocument || role == "Document";
+                // WPF exposes a button's caption again as a Text child. Only fold
+                // that exact caption during verification, never a sibling label.
+                if (buttonName != null && role == "Text" && cur.Name == buttonName) continue;
+                string? caption = null;
                 if (!cur.IsOffscreen && (!web || document) &&
                     (find == null || (cur.Name ?? "").Contains(find, StringComparison.OrdinalIgnoreCase)))
                 {
@@ -137,11 +141,12 @@ public sealed class AutomationService(WindowManagementService windows) : IDispos
                     {
                         if (items.Count == limit) return false;
                         items.Add(new(state, e));
+                        if (verifying && role == "Button" && state.Op == "click") caption = state.Name;
                         if (target != null) return false;
                     }
                 }
                 string? nextGroup = role == "Group" && !string.IsNullOrEmpty(cur.Name) ? Brief(cur.Name, 32) : group;
-                if (role is not ("Edit" or "Text") && !Visit(e, depth + 1, document, nextGroup)) return false;
+                if (role is not ("Edit" or "Text") && !Visit(e, depth + 1, document, nextGroup, caption)) return false;
             }
             return true;
         }
@@ -269,6 +274,13 @@ public sealed class AutomationService(WindowManagementService windows) : IDispos
         long since = 0;
         while (clock.ElapsedMilliseconds < timeout)
         {
+            // A timed-out verification can leave its COM call draining. A read-only
+            // wait can use its own remaining budget without replaying any input.
+            if (_busy.ContainsKey(User32.GetForegroundWindow()))
+            {
+                await Task.Delay(Math.Clamp(timeout - (int)clock.ElapsedMilliseconds, 1, 25), token);
+                continue;
+            }
             var current = await Bounded(t => Scan(find, find == null ? 40 : 8, t), token,
                 Math.Clamp(timeout - (int)clock.ElapsedMilliseconds, 1, 2500));
             if (find != null)
@@ -292,6 +304,95 @@ public sealed class AutomationService(WindowManagementService windows) : IDispos
             await Task.Delay(150, token);
         }
         return null;
+    }
+
+    internal sealed record MatchBaseline(nint Hwnd, uint Pid, ControlState? Previous, string? Issue);
+    private Task<Snapshot> Sample(string name, nint hwnd, CancellationToken token, int timeout) =>
+        Bounded(t => Scan(name, 2, t, pinned: hwnd, verifying: true), token, timeout, hwnd);
+
+    internal async Task<MatchBaseline> BeforeAsync(string name, nint hwnd, CancellationToken token)
+    {
+        var view = await Sample(name, hwnd, token, 2500);
+        var issue = view.Items.Count > 1 ? "ambiguous" : view.More ? "incomplete" :
+            view.Items.FirstOrDefault()?.State.Enabled == true ? "alreadyPresent" : null;
+        return new(hwnd, view.Window.Pid, view.Items.FirstOrDefault()?.State, issue);
+    }
+
+    // An old label, an incomplete scan or a different window cannot prove an effect.
+    internal async Task<InputVerification> VerifyAsync(string name, MatchBaseline baseline, bool pinned,
+        int timeout, CancellationToken token)
+    {
+        var clock = Stopwatch.StartNew();
+        InputVerification Result(string state, object? match = null) => new(state, clock.ElapsedMilliseconds, match);
+        bool Valid() => (pinned || User32.GetForegroundWindow() == baseline.Hwnd) &&
+            User32.GetWindowThreadProcessId(baseline.Hwnd, out var pid) != 0 && pid == baseline.Pid;
+        if (baseline.Issue != null) return Result(baseline.Issue);
+        while (clock.ElapsedMilliseconds < timeout)
+        {
+            if (!Valid()) return Result("targetChanged");
+            Snapshot view;
+            try
+            {
+                view = await Sample(name, baseline.Hwnd, token, Math.Clamp(timeout - (int)clock.ElapsedMilliseconds, 1, 2500));
+            }
+            catch (TimeoutException) { return Result("timeout"); }
+            catch (Exception ex) when (ex is InvalidOperationException || ProviderError(ex))
+            { return Result(Valid() ? "unavailable" : "targetChanged"); }
+            if (!Valid() || view.Window.Pid != baseline.Pid) return Result("targetChanged");
+            if (view.Items.Count > 1) return Result("ambiguous");
+            if (view.More) return Result("incomplete");
+            if (view.Items.FirstOrDefault()?.State is { Enabled: true } current)
+            {
+                if (baseline.Previous is { } old && (old.Key.RuntimeId.Length == 0 || old.Key != current.Key))
+                    return Result("identityChanged");
+                // Reuse the checked control directly in the next decision.
+                var row = Describe(view, new(Hwnd: pinned ? $"0x{baseline.Hwnd:X8}" : null)).Rows.Single();
+                return Result(baseline.Previous == null ? "appeared" : "enabled", Json(row));
+            }
+            await Task.Delay(Math.Clamp(timeout - (int)clock.ElapsedMilliseconds, 1, 80), token);
+        }
+        return Result("timeout");
+    }
+
+    internal async Task<InputVerification> WaitDialogAsync(InputContext source, int timeout, CancellationToken token)
+    {
+        var clock = Stopwatch.StartNew();
+        InputContext? candidate = null;
+        bool sampledEmpty = false;
+        while (clock.ElapsedMilliseconds < timeout)
+        {
+            var dialog = InputContext.Read();
+            bool owned = source.Owns(dialog);
+            if (candidate != null && (!candidate.SameWindow(dialog) || !owned))
+                return new("targetChanged", clock.ElapsedMilliseconds);
+            if (owned)
+            {
+                candidate ??= dialog;
+                try
+                {
+                    var view = await Bounded(t => Scan(null, 24, t, pinned: dialog.Hwnd), token,
+                        Math.Clamp(timeout - (int)clock.ElapsedMilliseconds, 1, 1000), dialog.Hwnd);
+                    var active = InputContext.Read();
+                    if (!dialog.SameWindow(active) || !source.Owns(active) || view.Window.Pid != source.Pid)
+                        return new("targetChanged", clock.ElapsedMilliseconds);
+                    var controls = Describe(view, new()).Rows
+                        .Where(r => r.State.Key.Role == "Button" && r.Reference != null)
+                        .Take(4).Select(r => new { name = Brief(r.State.Name, 48), click = r.Reference }).ToArray();
+                    if (controls.Length != 0 || sampledEmpty)
+                        return new("dialog", clock.ElapsedMilliseconds, new { hwnd = dialog.Handle, controls });
+                    sampledEmpty = true;
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or TimeoutException || ProviderError(ex))
+                {
+                    // Native dialogs may have foreground before becoming visible or
+                    // finishing layout. Retry only the read, on this same dialog.
+                }
+            }
+            else if (dialog.Hwnd != 0 && !source.SameWindow(dialog))
+                return new("targetChanged", clock.ElapsedMilliseconds);
+            await Task.Delay(Math.Clamp(timeout - (int)clock.ElapsedMilliseconds, 1, 50), token);
+        }
+        return new(candidate == null ? "timeout" : "unavailable", clock.ElapsedMilliseconds);
     }
 
     internal nint? BoundHandle(string? id) =>
